@@ -1,9 +1,9 @@
-// Preços do DumTech Hub: o vitalício de cada módulo, a mensalidade (base, adicional e por módulo) e os
-// planos da vitrine (preço, promoção e onde aparecem). Grava nas mesmas tabelas do Painel DumTech.
+// Preços do DumTech Hub: os planos da vitrine (preço, promoção e onde aparecem). Desde 27/11/2026 o Hub vende só
+// por plano, sem módulo avulso: não há mais preço por módulo aqui. Grava nas mesmas tabelas do Painel DumTech.
 
 import { html, setHtml, bindActions } from '../../shared/utils/dom.js';
 import { openDialog } from '../../shared/components/dialog.js';
-import { emptyState, toastError } from '../../shared/components/feedback.js';
+import { emptyState } from '../../shared/components/feedback.js';
 import { icon } from '../../shared/components/icons.js';
 import { dinheiro, data as dia, PLAN_STATE } from '../../apps/hub/model.js';
 import { modChips, planPill } from './ui.js';
@@ -17,40 +17,14 @@ const toNumber = (/** @type {unknown} */ v) => {
 };
 const asInput = (/** @type {number | null} */ n) => (n === null || n === undefined ? '' : n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
-/** Campo de preço com o botão Salvar (só para quem mexe). */
-const priceField = (/** @type {boolean} */ manage, /** @type {string} */ action, /** @type {string} */ key, /** @type {number | null} */ value, /** @type {string} */ label) =>
-  manage
-    ? html`<span class="price-edit"><span class="price-edit__prefix">R$</span><input class="input input--sm mono" inputmode="decimal" value="${asInput(value)}" aria-label="${label}" data-price="${action}:${key}">
-        <button type="button" class="btn btn--quiet btn--sm" data-action="save-price" data-key="${action}:${key}">Salvar</button></span>`
-    : html`<span class="mono">${value === null ? '—' : dinheiro(value)}</span>`;
-
 /** @param {import('./index.js').HubView} v */
 export function drawPrices(v) {
   const p = v.model.precos;
-  const monthly = p.modulos.filter((/** @type {any} */ m) => m.mensal !== null);
   setHtml(
     v.root,
     html`<div class="hub-prices">
-      <section class="panel" aria-labelledby="p-life">
-        <header class="panel__head"><div><h2 class="panel__title" id="p-life">Vitalício</h2><p class="panel__hint">Preço de cada módulo pago uma vez (loja e venda direta)</p></div></header>
-        <ul class="price-list">${p.modulos.map((/** @type {any} */ m) => html`<li>
-          <span class="price-list__name">${modChips([m.codigo])}${m.ativo ? '' : html` <span class="status-pill status-pill--muted">fora do catálogo</span>`}</span>
-          ${priceField(v.manage, 'lifetime', m.codigo, m.vitalicio, `Preço vitalício de ${m.nome}`)}
-        </li>`)}</ul>
-      </section>
-      <section class="panel" aria-labelledby="p-month">
-        <header class="panel__head"><div><h2 class="panel__title" id="p-month">Mensalidade</h2><p class="panel__hint">Monte o seu: base + cada adicional. ${p.automatica ? 'Cobrança automática no cartão ligada.' : 'Cobrança confirmada à mão.'}</p></div></header>
-        <ul class="price-list">
-          <li><span class="price-list__name"><strong>Base</strong><small class="muted">o que todo assinante paga</small></span>${priceField(v.manage, 'base', 'base', p.base, 'Preço da base')}</li>
-          <li><span class="price-list__name"><strong>Adicional</strong><small class="muted">cada módulo além da base</small></span>${priceField(v.manage, 'base', 'adicional', p.adicional, 'Preço do adicional')}</li>
-          ${monthly.map((/** @type {any} */ m) => html`<li>
-            <span class="price-list__name">${modChips([m.codigo])}<small class="muted">${m.papel === 'base' ? 'faz parte da base' : 'adicional'}${m.aVenda ? '' : ' · fora da venda'}</small></span>
-            ${priceField(v.manage, 'monthly', m.codigo, m.mensal, `Mensalidade de ${m.nome}`)}
-          </li>`)}
-        </ul>
-      </section>
       <section class="panel hub-prices__plans" aria-labelledby="p-plans">
-        <header class="panel__head"><div><h2 class="panel__title" id="p-plans">Planos</h2><p class="panel__hint">A vitrine do site, na ordem em que aparece</p></div></header>
+        <header class="panel__head"><div><h2 class="panel__title" id="p-plans">Planos</h2><p class="panel__hint">A vitrine do site, na ordem em que aparece. Só planos: não existe mais módulo avulso. ${p.automatica ? 'Cobrança automática no cartão ligada.' : 'Cobrança confirmada à mão.'}</p></div></header>
         ${p.planos.length
           ? html`<ul class="plan-list">${p.planos.map((/** @type {any} */ pl) => html`<li class="plan ${pl.destaque ? 'is-featured' : ''}">
               <div class="plan__head"><strong>${pl.nome}</strong>${pl.destaque ? html`<span class="status-pill status-pill--info">destaque</span>` : ''}${planPill(pl.situacao)}</div>
@@ -65,26 +39,7 @@ export function drawPrices(v) {
     </div>`,
   );
 
-  const OPS = /** @type {Record<string, (key: string, value: number | null) => [string, Record<string, unknown>]>} */ ({
-    lifetime: (key, value) => ['price.lifetime', { modulo: key, preco: value }],
-    monthly: (key, value) => ['price.monthly', { modulo: key, preco: value }],
-    base: (key, value) => ['price.base', { [key]: value }],
-  });
   bindActions(v.root, {
-    'save-price': async (el) => {
-      const [kind, key] = String(el.dataset.key).split(':');
-      const input = /** @type {HTMLInputElement} */ (v.root.querySelector(`[data-price="${CSS.escape(String(el.dataset.key))}"]`));
-      try {
-        const value = toNumber(input.value);
-        if (value === null) throw new Error('Informe o preço.');
-        const [op, args] = OPS[kind](key, value);
-        /** @type {HTMLButtonElement} */ (el).disabled = true;
-        await v.act(op, args, 'Preço salvo no Hub.');
-      } catch (error) {
-        toastError(error);
-        /** @type {HTMLButtonElement} */ (el).disabled = false;
-      }
-    },
     'edit-plan': (el) => {
       const pl = p.planos.find((/** @type {any} */ x) => x.id === el.dataset.id);
       if (!pl) return;

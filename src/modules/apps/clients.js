@@ -11,7 +11,7 @@ import { data } from '../../services/data.js';
 import { QUICK, filterRows, ESTADOS_DE_USO, TIPOS, modulo, dinheiro, data as dia, quando, relativo, CANAIS } from '../../apps/hub/model.js';
 import { descreverEvento } from '../../apps/hub/rules/mensalidade.js';
 import { documento } from '../../apps/hub/rules/formato.js';
-import { usePill, subPill, licensePill, modChips, presence, strip, whatsButton, applySizes } from './ui.js';
+import { usePill, subPill, licensePill, modChips, presence, strip, whatsButton, applySizes, activePlans, planOptions } from './ui.js';
 
 const params = () => new URLSearchParams(location.hash.split('?')[1] ?? '');
 let lastQuick = '';
@@ -109,6 +109,7 @@ export async function drawClient(v, id) {
         </div>
         <div class="hub-person__actions">
           ${whatsButton(wa)}
+          ${v.manage ? html`<button type="button" class="btn btn--secondary btn--sm" data-action="edit">${icon('edit')}<span>Editar</span></button>` : ''}
           ${c.email ? html`<a class="btn btn--secondary btn--sm" href="mailto:${c.email}">${icon('mail')}<span>E-mail</span></a>` : ''}
           ${v.manage && lic ? html`<button type="button" class="btn btn--secondary btn--sm" data-action="key">${icon('copy')}<span>Copiar chave</span></button>
             <button type="button" class="btn btn--secondary btn--sm" data-action="hub-act" data-op="license.sendKey" data-args="${JSON.stringify({ licenca: lic })}" data-done="Chave reenviada para ${c.email || 'o cliente'}." data-confirm="Reenviar a chave por e-mail para ${c.email || 'o cliente'}?">${icon('send')}<span>Reenviar chave</span></button>` : ''}
@@ -118,13 +119,13 @@ export async function drawClient(v, id) {
         <div><dt>Licença</dt><dd>${lic ? licensePill(c) : html`<span class="muted">sem licença</span>`}</dd><span class="stat-note">${TIPOS[c.tipo] ?? ''}${c.expira_em ? ` · vale até ${dia(c.expira_em)}` : lic ? ' · sem prazo' : ''}</span></div>
         <div><dt>Aberturas em 30 dias</dt><dd class="mono">${formatInteger(l.aberturas)}</dd><span class="stat-note">${c.ultimo_uso ? `último uso ${quando(c.ultimo_uso)}` : 'nunca usou'}</span></div>
         <div><dt>Computadores</dt><dd class="mono">${formatInteger(l.maquinas.length)}<small class="stat-of"> de ${max || '—'}</small></dd><span class="stat-note">${l.online ? `${l.online} online agora` : 'nenhum online'}${l.celulares ? ` · ${l.celulares} celular${l.celulares === 1 ? '' : 'es'}` : ''}</span></div>
-        <div><dt>${m ? 'Mensalidade' : 'Já pagou'}</dt><dd class="mono">${m ? dinheiro(m.valor) : formatMoney(Number(c.total_comprado || 0))}</dd><span class="stat-note">${m ? (m.plano_nome ? `plano ${m.plano_nome}` : 'monte o seu') : `${l.compras} compra${l.compras === 1 ? '' : 's'} · fica só em Produtos`}</span></div>
+        <div><dt>${m ? 'Mensalidade' : 'Já pagou'}</dt><dd class="mono">${m ? dinheiro(m.valor) : formatMoney(Number(c.total_comprado || 0))}</dd><span class="stat-note">${m ? (m.plano_nome ? `plano ${m.plano_nome}` : 'montado à mão') : `${l.compras} compra${l.compras === 1 ? '' : 's'} · fica só em Produtos`}</span></div>
       </dl>
       <div class="detail-layout">
         <div class="detail-main">
           <section class="panel" aria-labelledby="c-use">
             <header class="panel__head"><div><h2 class="panel__title" id="c-use">Uso e módulos</h2><p class="panel__hint">Cada traço é um dia; a altura é quanto abriu</p></div>
-              ${v.manage && lic && missing.length ? html`<div class="panel__tools"><button type="button" class="btn btn--secondary btn--sm" data-action="add-mods">${icon('plus')}<span>Liberar módulo</span></button></div>` : ''}</header>
+              ${v.manage && lic && c.tipo === 'vitalicia' && missing.length ? html`<div class="panel__tools"><button type="button" class="btn btn--secondary btn--sm" data-action="add-mods">${icon('plus')}<span>Liberar módulo</span></button></div>` : ''}</header>
             ${strip(l.serie, { tall: true })}
             ${l.modulos.length
               ? html`<ul class="hub-mods">${l.modulos.map((/** @type {string} */ code) => {
@@ -207,8 +208,8 @@ export async function drawClient(v, id) {
     },
     'add-mods': () => openDialog({
       title: `Liberar módulo para ${c.nome}`,
-      description: 'Entra na licença na hora; o computador dele recebe em até 2 minutos.',
-      body: html`<div class="check-list">${missing.map((/** @type {any} */ p) => html`<label class="check"><input type="checkbox" name="mod" value="${p.codigo}"><span>${modChips([p.codigo])} <small class="muted">${dinheiro(p.preco)} vitalício</small></span></label>`)}</div>`,
+      description: 'Entra na licença vitalícia na hora; o computador dele recebe em até 2 minutos.',
+      body: html`<div class="check-list">${missing.map((/** @type {any} */ p) => html`<label class="check"><input type="checkbox" name="mod" value="${p.codigo}"><span>${modChips([p.codigo])}</span></label>`)}</div>`,
       submitLabel: 'Liberar',
       onSubmit: async (f) => {
         const modulos = f.getAll('mod').map(String);
@@ -216,6 +217,82 @@ export async function drawClient(v, id) {
         await v.act('license.addModules', { licenca: lic, modulos }, `${modulos.length === 1 ? 'Módulo liberado' : 'Módulos liberados'}.`);
       },
     }),
+    edit: () => {
+      const plans = activePlans(v.model);
+      const lifetime = Boolean(lic) && c.tipo === 'vitalicia';
+      const owned = l.modulos.map((/** @type {string} */ x) => String(x).toUpperCase());
+      openDialog({
+        title: `Editar ${c.nome}`,
+        description: lifetime ? 'Dados do cliente e o tipo da licença. Salva direto no Hub.' : 'Dados do cliente. Salva direto no Hub.',
+        wide: lifetime,
+        body: html`<div class="form-grid hub-form" data-edit>
+          <label class="field"><span class="field__label">Nome</span><input class="input" name="nome" required maxlength="120" value="${c.nome ?? ''}" autocomplete="off"></label>
+          <label class="field"><span class="field__label">E-mail</span><input class="input" type="email" name="email" maxlength="160" value="${c.email ?? ''}" autocomplete="off"></label>
+          <label class="field"><span class="field__label">WhatsApp ou telefone</span><input class="input" type="tel" name="telefone" maxlength="40" value="${c.telefone ?? ''}" autocomplete="off"></label>
+          <label class="field"><span class="field__label">CPF ou CNPJ</span><input class="input mono" name="documento" inputmode="numeric" maxlength="18" value="${documento(c.documento) || ''}" autocomplete="off"></label>
+          ${lifetime ? html`<fieldset class="form-grid__full hub-license-type"><legend class="field__label">Tipo da licença</legend>
+              <label class="hub-choice"><input type="radio" name="tipo" value="vitalicia" checked><span><strong>Vitalícia</strong><small>Como está hoje: pagou uma vez.</small></span></label>
+              <label class="hub-choice"><input type="radio" name="tipo" value="mensal" ${plans.length ? '' : html`disabled`}><span><strong>Mensal</strong><small>${plans.length ? 'Passa a pagar todo mês, num plano da vitrine.' : 'Nenhum plano ligado no Hub.'}</small></span></label>
+            </fieldset>
+            <label class="field" data-show="mensal"><span class="field__label">Plano</span><select class="input" name="plano">${planOptions(plans)}</select></label>
+            <label class="field" data-show="mensal"><span class="field__label">Valor por mês (R$)</span><input class="input mono" name="valor" inputmode="decimal" autocomplete="off"><span class="field__hint" data-value-hint></span></label>
+            <div class="form-grid__full hub-switch" data-show="mensal" data-mods aria-live="polite"></div>
+            <label class="check form-grid__full" data-show="mensal"><input type="checkbox" name="avisar" ${c.email ? '' : html`disabled`}><span>${c.email ? `Avisar ${c.email} por e-mail que a assinatura começou` : 'Sem e-mail para avisar o cliente'}</span></label>` : ''}
+        </div>`,
+        submitLabel: 'Salvar',
+        onSubmit: async (f) => {
+          const contact = {
+            nome: String(f.get('nome') ?? '').trim(),
+            email: String(f.get('email') ?? '').trim().toLowerCase(),
+            telefone: String(f.get('telefone') ?? '').trim(),
+            documento: String(f.get('documento') ?? '').replace(/\D/g, ''),
+          };
+          const changed = contact.nome !== String(c.nome ?? '') || contact.email !== String(c.email ?? '').toLowerCase()
+            || contact.telefone !== String(c.telefone ?? '') || contact.documento !== String(c.documento ?? '').replace(/\D/g, '');
+          const monthly = lifetime && f.get('tipo') === 'mensal';
+          const plan = plans.find((/** @type {any} */ p) => p.id === f.get('plano'));
+          if (monthly && !plan) throw new Error('Escolha o plano.');
+          const valor = String(f.get('valor') ?? '').trim();
+          if (changed) await data.apps.act(v.org, 'hub', 'client.edit', { cliente: id, ...contact });
+          if (monthly) {
+            await data.apps.act(v.org, 'hub', 'license.toMonthly', {
+              licenca: lic, plano: plan.id, avisar: f.get('avisar') === 'on',
+              ...(valor ? { valor: Number(valor.replace(/\./g, '').replace(',', '.')) } : {}),
+            });
+          }
+          if (!changed && !monthly) return;
+          toast(monthly ? `${contact.nome} agora é mensal, no plano ${plan.nome}.` : 'Dados do cliente salvos.', 'success');
+          v.reload().catch(toastError);
+        },
+      });
+      if (!lifetime) return;
+      const dialog = /** @type {HTMLDialogElement} */ (document.querySelector('dialog.dialog[open]:last-of-type'));
+      const form = /** @type {HTMLElement} */ ($('[data-edit]', dialog));
+      const plano = /** @type {HTMLSelectElement} */ ($('[name=plano]', form));
+      const valor = /** @type {HTMLInputElement} */ ($('[name=valor]', form));
+      const submit = /** @type {HTMLButtonElement} */ ($('[type=submit]', dialog));
+      const sync = () => {
+        const monthly = /** @type {HTMLInputElement | null} */ ($('[name=tipo]:checked', form))?.value === 'mensal';
+        for (const el of form.querySelectorAll('[data-show]')) /** @type {HTMLElement} */ (el).hidden = !monthly;
+        submit.textContent = monthly ? 'Salvar e passar para mensal' : 'Salvar';
+        const plan = plans.find((/** @type {any} */ p) => p.id === plano.value);
+        if (!plan) return;
+        valor.placeholder = plan.vigente.toFixed(2).replace('.', ',');
+        /** @type {HTMLElement} */ ($('[data-value-hint]', form)).textContent = `Vazio = ${dinheiro(plan.vigente)}, o preço do plano hoje.`;
+        const mods = plan.modulos.map((/** @type {string} */ x) => String(x).toUpperCase());
+        const keep = mods.filter((/** @type {string} */ x) => owned.includes(x));
+        const gain = mods.filter((/** @type {string} */ x) => !owned.includes(x));
+        const lose = owned.filter((/** @type {string} */ x) => !mods.includes(x));
+        setHtml(/** @type {HTMLElement} */ ($('[data-mods]', form)), html`
+          <p class="hub-switch__title">Os módulos passam a ser os do plano ${plan.nome}</p>
+          ${keep.length ? html`<p class="hub-switch__row"><span>Continua com</span>${modChips(keep)}</p>` : ''}
+          ${gain.length ? html`<p class="hub-switch__row"><span>Ganha</span>${modChips(gain)}</p>` : ''}
+          ${lose.length ? html`<p class="hub-switch__row hub-switch__row--lose"><span>Deixa de ter</span>${modChips(lose, { muted: lose })}</p>` : ''}
+          <p class="hub-switch__note">A assinatura começa hoje. O que ele já pagou continua no histórico da ficha.</p>`);
+      };
+      form.addEventListener('change', sync);
+      sync();
+    },
     computers: () => openDialog({
       title: 'Limite de computadores',
       description: 'Quantos computadores podem usar esta licença ao mesmo tempo.',
@@ -272,7 +349,7 @@ function subscriptionPanel(/** @type {import('./index.js').HubView} */ v, /** @t
     <header class="panel__head"><div><h2 class="panel__title" id="c-sub">Assinatura</h2><p class="panel__hint">Cobrança e situação vêm do Hub (Mercado Pago ou confirmação manual)</p></div></header>
     <dl class="facts">
       <div><dt>Situação</dt><dd>${subPill(m.situacao)}</dd></div>
-      <div><dt>Plano</dt><dd>${m.plano_nome ?? 'Monte o seu'}</dd></div>
+      <div><dt>Plano</dt><dd>${m.plano_nome ?? 'Montado à mão'}</dd></div>
       <div><dt>Valor</dt><dd class="mono">${dinheiro(m.valor)}/mês</dd></div>
       <div><dt>${m.tipo === 'teste' ? 'Teste até' : 'Vale até'}</dt><dd>${m.expira_em ? `${dia(m.expira_em)} (${quando(m.expira_em)})` : '—'}</dd></div>
       <div><dt>Assinante desde</dt><dd>${m.assinatura_desde ? dia(m.assinatura_desde) : '—'}</dd></div>

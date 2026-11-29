@@ -1307,17 +1307,27 @@ body:has(.assistant) .toasts { right: calc(min(420px, 100vw - 32px) + 32px); }
 .hub-months__bar { align-self: end; height: var(--h, 1%); min-height: 2px; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--ok) 75%, transparent); }
 .hub-months__label { font-size: var(--fs-2xs); color: var(--text-3); text-transform: capitalize; }
 
+/* editar cliente e registrar venda: campos que dependem do tipo, a escolha vitalícia/mensal e o que muda nos módulos */
+.hub-form [hidden] { display: none; }
+.hub-license-type { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3); min-width: 0; margin: 0; padding: 0; border: 0; }
+.hub-license-type legend { margin-bottom: var(--s-2); padding: 0; }
+.hub-choice { display: flex; align-items: flex-start; gap: var(--s-3); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer; transition: border-color var(--dur), background-color var(--dur); }
+.hub-choice:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.hub-choice:has(input:disabled) { opacity: .6; cursor: not-allowed; }
+.hub-choice input { margin-top: 3px; accent-color: var(--accent); }
+.hub-choice span { display: grid; gap: 2px; font-size: var(--fs-sm); }
+.hub-choice small { font-size: var(--fs-xs); color: var(--text-3); }
+.hub-switch { display: grid; gap: var(--s-2); padding: var(--s-3) var(--s-4); border-radius: var(--r-md); background: var(--bg-sunken); }
+.hub-switch p { margin: 0; }
+.hub-switch__title { font-size: var(--fs-sm); font-weight: 500; }
+.hub-switch__row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); font-size: var(--fs-sm); }
+.hub-switch__row > span:first-child { min-width: 104px; color: var(--text-2); }
+.hub-switch__row--lose > span:first-child { color: var(--danger); }
+.hub-switch__note { font-size: var(--fs-xs); color: var(--text-3); }
+@media (max-width: 560px) { .hub-license-type { grid-template-columns: minmax(0, 1fr); } }
+
 /* preços e planos */
-.hub-prices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap-block); align-items: start; }
-.hub-prices__plans { grid-column: 1 / -1; }
-.price-list { display: grid; margin: 0; padding: 0; list-style: none; }
-.price-list li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s-3); padding: 10px 0; border-top: 1px solid var(--line); }
-.price-list li:first-child { border-top: 0; padding-top: 0; }
-.price-list__name { display: grid; gap: 2px; justify-items: start; font-size: var(--fs-sm); }
-.price-list__name small { font-size: var(--fs-xs); }
-.price-edit { display: inline-flex; align-items: center; gap: var(--s-2); }
-.price-edit__prefix { font-size: var(--fs-xs); color: var(--text-3); }
-.price-edit .input { width: 110px; text-align: right; }
+.hub-prices { display: grid; gap: var(--gap-block); align-items: start; }
 .plan-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--s-4); margin: 0; padding: 0; list-style: none; }
 .plan { display: grid; gap: var(--s-2); align-content: start; padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-lg); }
 .plan.is-featured { border-color: var(--accent); }
@@ -1341,7 +1351,6 @@ body:has(.assistant) .toasts { right: calc(min(420px, 100vw - 32px) + 32px); }
 .hub-points .icon { width: 18px; height: 18px; flex: none; margin-top: 2px; color: var(--accent); }
 
 @media (max-width: 1100px) { .hub-connect { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 900px) { .hub-prices { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 640px) {
   .hub-months { height: 150px; gap: 3px; }
   .hub-months__val { display: none; }

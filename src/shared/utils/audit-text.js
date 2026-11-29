@@ -175,6 +175,7 @@ const APP_OPS = /** @type {Record<string, string>} */ ({
   'sub.activate': 'ativou uma assinatura', 'sub.value': 'mudou o valor de uma mensalidade', 'license.status': 'mudou a situação de uma licença',
   'license.computers': 'mudou o limite de computadores', 'license.addModules': 'liberou módulos', 'license.removeModule': 'tirou um módulo', 'license.sendKey': 'reenviou uma chave',
   'sale.manual': 'registrou a venda', 'order.approve': 'liberou a chave de um pedido da loja', 'client.note': 'escreveu uma anotação', 'client.followup': 'combinou um retorno',
+  'client.edit': 'editou os dados de um cliente', 'license.toMonthly': 'passou um cliente vitalício para mensal',
   'price.lifetime': 'mudou o preço vitalício de um módulo', 'price.monthly': 'mudou a mensalidade de um módulo', 'price.base': 'mudou a base ou o adicional da mensalidade',
   'plan.update': 'mudou um plano',
 });

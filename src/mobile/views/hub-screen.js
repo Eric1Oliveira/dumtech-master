@@ -110,7 +110,7 @@ function client(hm, id, manage) {
     <dl class="m-stats">
       <div><dt>Aberturas</dt><dd>${l.aberturas}</dd><span>em 30 dias${c.ultimo_uso ? ` · último ${quando(c.ultimo_uso)}` : ''}</span></div>
       <div><dt>Computadores</dt><dd>${l.maquinas.length}<small> de ${c.max_computadores || '—'}</small></dd><span>${l.online ? `${l.online} online` : 'nenhum online'}</span></div>
-      <div><dt>${m ? 'Mensalidade' : 'Já pagou'}</dt><dd>${m ? dinheiro(m.valor) : dinheiro(c.total_comprado)}</dd><span>${m ? m.plano_nome ? `plano ${m.plano_nome}` : 'monte o seu' : 'vitalícia'}</span></div>
+      <div><dt>${m ? 'Mensalidade' : 'Já pagou'}</dt><dd>${m ? dinheiro(m.valor) : dinheiro(c.total_comprado)}</dd><span>${m ? m.plano_nome ? `plano ${m.plano_nome}` : 'montado à mão' : 'vitalícia'}</span></div>
       <div><dt>Módulos</dt><dd>${l.modulos.length}</dd><span>${mods(l.modulos)}</span></div>
     </dl>
     ${m ? section('Assinatura', html`<p class="m-note">${SITUACAO[m.situacao]?.texto ?? ''} · ${dinheiro(m.valor)}/mês${m.expira_em ? ` · ${m.tipo === 'teste' ? 'teste até' : 'vale até'} ${quando(m.expira_em)}` : ''}</p>

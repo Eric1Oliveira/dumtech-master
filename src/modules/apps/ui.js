@@ -3,7 +3,7 @@
 import { html, $$ } from '../../shared/utils/dom.js';
 import { icon } from '../../shared/components/icons.js';
 import { whatsappLink } from '../../core/customers.js';
-import { modulo, ESTADOS_DE_USO, SITUACAO, LICENCA, TIPOS, TOM, PLAN_STATE, relativo } from '../../apps/hub/model.js';
+import { modulo, ESTADOS_DE_USO, SITUACAO, LICENCA, TIPOS, TOM, PLAN_STATE, relativo, dinheiro } from '../../apps/hub/model.js';
 
 const KNOWN = ['ESTOQUE', 'VENDAS', 'FINANCEIRO', 'ORCAMENTOS', 'ORDENS', 'CLIENTES', 'AGENDA'];
 const modClass = (/** @type {string} */ code) => (KNOWN.includes(String(code).toUpperCase()) ? `mod--${String(code).toLowerCase()}` : 'mod--other');
@@ -56,3 +56,10 @@ export const actionButton = (/** @type {{ op: string, args: Record<string, unkno
     ? html`<button type="button" class="btn ${a.primary ? 'btn--primary' : 'btn--quiet'} btn--sm" data-action="hub-act" data-op="${a.op}"
         data-args="${JSON.stringify(a.args)}" data-done="${a.done}" ${a.confirm ? html`data-confirm="${a.confirm}"` : ''}>${a.label}</button>`
     : '';
+
+/** Planos que dá para vender ou assinar hoje (no site ou por cupom), na ordem da vitrine. */
+export const activePlans = (/** @type {any} */ model) => (model?.precos?.planos ?? []).filter((/** @type {any} */ p) => p.situacao !== 'desligado');
+
+/** As opções de um select de plano: nome e preço de hoje. */
+export const planOptions = (/** @type {any[]} */ plans, /** @type {string} */ selected = '') =>
+  html`${plans.map((p) => html`<option value="${p.id}" ${p.id === selected ? html`selected` : ''}>${p.nome} · ${dinheiro(p.vigente)}/mês</option>`)}`;

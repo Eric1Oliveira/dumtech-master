@@ -9,7 +9,7 @@ import { openDialog } from '../../shared/components/dialog.js';
 import { emptyState } from '../../shared/components/feedback.js';
 import { icon } from '../../shared/components/icons.js';
 import { dinheiro, data as dia, quando } from '../../apps/hub/model.js';
-import { modChips, applySizes } from './ui.js';
+import { modChips, applySizes, activePlans, planOptions } from './ui.js';
 
 const money = (/** @type {FormDataEntryValue | null} */ v) => {
   const s = String(v ?? '').trim();
@@ -71,34 +71,59 @@ export function drawSales(v, { openSale = false } = {}) {
   applySizes(v.root);
 
   const modules = (v.snap.produtos ?? []).filter((/** @type {any} */ p) => p.ativo);
-  const newSale = () => openDialog({
-    title: 'Registrar venda',
-    description: 'A mesma venda direta do Painel DumTech: cria o cliente (ou usa o que já existe pelo e-mail) e a licença com os módulos. A chave sai na ficha.',
-    wide: true,
-    body: html`<div class="form-grid">
-      <label class="field"><span class="field__label">Nome do cliente</span><input class="input" name="nome" required maxlength="120" autocomplete="off"></label>
-      <label class="field"><span class="field__label">E-mail</span><input class="input" type="email" name="email" maxlength="200" placeholder="opcional" autocomplete="off"></label>
-      <label class="field"><span class="field__label">WhatsApp</span><input class="input" type="tel" name="telefone" maxlength="30" placeholder="opcional" autocomplete="off"></label>
-      <label class="field"><span class="field__label">Valor da venda (R$)</span><input class="input mono" name="total" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>
-      <label class="field"><span class="field__label">Tipo</span><select class="input" name="tipo"><option value="vitalicia">Vitalícia (paga uma vez)</option><option value="assinatura">Assinatura (vence)</option><option value="teste">Teste (vence)</option></select></label>
-      <label class="field"><span class="field__label">Vale até</span><input class="input" type="date" name="expiraEm"><span class="field__hint">Só para assinatura ou teste</span></label>
-      <label class="field"><span class="field__label">Computadores</span><input class="input mono" type="number" name="computadores" min="1" max="50" value="1"></label>
-      <label class="field"><span class="field__label">Referência</span><input class="input" name="referencia" maxlength="120" placeholder="opcional (nº do Pix, pedido…)" autocomplete="off"></label>
-      <fieldset class="form-grid__full check-list"><legend class="field__label">Módulos</legend>
-        ${modules.map((/** @type {any} */ p) => html`<label class="check"><input type="checkbox" name="mod" value="${p.codigo}"><span>${modChips([p.codigo])} <small class="muted">${dinheiro(p.preco)}</small></span></label>`)}
-      </fieldset>
-    </div>`,
-    submitLabel: 'Registrar venda',
-    onSubmit: async (f) => {
-      const modulos = f.getAll('mod').map(String);
-      if (!modulos.length) throw new Error('Marque os módulos que ele comprou.');
-      const nome = String(f.get('nome') ?? '').trim();
-      await v.act('sale.manual', {
-        nome, email: f.get('email'), telefone: f.get('telefone'), total: money(f.get('total')), tipo: f.get('tipo'),
-        expiraEm: f.get('expiraEm') || null, computadores: Number(f.get('computadores') || 1), referencia: f.get('referencia'), modulos,
-      }, `Venda de ${nome} registrada no Hub.`);
-    },
-  });
+  const plans = activePlans(v.model);
+  // Como a venda do painel (Novo cliente): mensal e teste são por plano; só a vitalícia escolhe os módulos.
+  const newSale = () => {
+    openDialog({
+      title: 'Registrar venda',
+      description: 'A mesma venda direta do Painel DumTech: cria o cliente (ou usa o que já existe pelo e-mail) e a licença. A chave sai na ficha.',
+      wide: true,
+      body: html`<div class="form-grid hub-form" data-sale>
+        <label class="field"><span class="field__label">Nome do cliente</span><input class="input" name="nome" required maxlength="120" autocomplete="off"></label>
+        <label class="field"><span class="field__label">E-mail</span><input class="input" type="email" name="email" maxlength="200" placeholder="opcional" autocomplete="off"></label>
+        <label class="field"><span class="field__label">WhatsApp</span><input class="input" type="tel" name="telefone" maxlength="30" placeholder="opcional" autocomplete="off"></label>
+        <label class="field"><span class="field__label">Tipo</span><select class="input" name="tipo">
+          <option value="mensal" ${plans.length ? '' : html`disabled`}>Assinatura mensal</option>
+          <option value="vitalicia" ${plans.length ? '' : html`selected`}>Vitalícia (pagou uma vez)</option>
+          <option value="teste" ${plans.length ? '' : html`disabled`}>Teste grátis de 7 dias</option></select>
+          ${plans.length ? '' : html`<span class="field__hint">Nenhum plano ligado no Hub: só dá para registrar vitalícia.</span>`}</label>
+        <label class="field" data-show="mensal teste"><span class="field__label">Plano</span><select class="input" name="plano">${planOptions(plans)}</select></label>
+        <label class="field" data-show="mensal vitalicia"><span class="field__label" data-total-label>Valor por mês (R$)</span><input class="input mono" name="total" inputmode="decimal" autocomplete="off"><span class="field__hint" data-total-hint></span></label>
+        <label class="field"><span class="field__label">Computadores</span><input class="input mono" type="number" name="computadores" min="1" max="50" value="1"></label>
+        <label class="field"><span class="field__label">Referência</span><input class="input" name="referencia" maxlength="120" placeholder="opcional (nº do Pix, pedido…)" autocomplete="off"></label>
+        <fieldset class="form-grid__full check-list" data-show="vitalicia"><legend class="field__label">Módulos da licença</legend>
+          ${modules.map((/** @type {any} */ p) => html`<label class="check"><input type="checkbox" name="mod" value="${p.codigo}"><span>${modChips([p.codigo])}</span></label>`)}
+        </fieldset>
+      </div>`,
+      submitLabel: 'Registrar venda',
+      onSubmit: async (f) => {
+        const tipo = String(f.get('tipo'));
+        const modulos = f.getAll('mod').map(String);
+        if (tipo === 'vitalicia' && !modulos.length) throw new Error('Marque os módulos da licença vitalícia.');
+        const nome = String(f.get('nome') ?? '').trim();
+        await v.act('sale.manual', {
+          nome, email: f.get('email'), telefone: f.get('telefone'), tipo, computadores: Number(f.get('computadores') || 1), referencia: f.get('referencia'),
+          ...(tipo === 'vitalicia' ? { modulos } : { plano: f.get('plano') }),
+          ...(tipo === 'teste' ? {} : { total: money(f.get('total')) }),
+        }, `Venda de ${nome} registrada no Hub.`);
+      },
+    });
+    const form = /** @type {HTMLElement} */ (document.querySelector('dialog.dialog[open]:last-of-type [data-sale]'));
+    const tipo = /** @type {HTMLSelectElement} */ ($('[name=tipo]', form));
+    const plano = /** @type {HTMLSelectElement} */ ($('[name=plano]', form));
+    const total = /** @type {HTMLInputElement} */ ($('[name=total]', form));
+    const sync = () => {
+      for (const el of form.querySelectorAll('[data-show]')) /** @type {HTMLElement} */ (el).hidden = !String(/** @type {HTMLElement} */ (el).dataset.show).split(' ').includes(tipo.value);
+      const plan = plans.find((/** @type {any} */ p) => p.id === plano.value);
+      const monthly = tipo.value === 'mensal';
+      $('[data-total-label]', form).textContent = monthly ? 'Valor por mês (R$)' : 'Valor recebido (R$)';
+      total.placeholder = monthly && plan ? plan.vigente.toFixed(2).replace('.', ',') : '0,00';
+      $('[data-total-hint]', form).textContent = monthly ? `Vazio = ${dinheiro(plan?.vigente ?? 0)} por mês, o preço do plano.` : 'Fica só no histórico do Hub.';
+    };
+    tipo.addEventListener('change', sync);
+    plano.addEventListener('change', sync);
+    sync();
+  };
   bindActions(v.root, { 'new-sale': () => { newSale(); } }, v.signal);
   if (openSale && v.manage) {
     history.replaceState(null, '', '#/apps/hub/vendas');

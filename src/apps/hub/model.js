@@ -106,16 +106,9 @@ export function salesView(vendas, now = new Date()) {
 }
 
 // ---------------------------------------------------------------- preços --
+/** Só os planos: desde 27/11/2026 o Hub não vende módulo avulso (nem vitalício por módulo, nem "monte o seu"). */
 export function pricesView(snap) {
-  const mensal = new Map((snap.modulosMensais ?? []).map((m) => [m.codigo, m]));
   return {
-    modulos: (snap.produtos ?? []).map((p) => ({
-      codigo: p.codigo, nome: p.nome || modulo(p.codigo).nome, cor: modulo(p.codigo).cor, ativo: p.ativo,
-      vitalicio: Number(p.preco || 0), mensal: mensal.has(p.codigo) ? Number(mensal.get(p.codigo).preco || 0) : null,
-      papel: mensal.get(p.codigo)?.papel ?? null, aVenda: mensal.get(p.codigo)?.a_venda ?? false,
-    })),
-    base: snap.config?.preco_base != null ? Number(snap.config.preco_base) : null,
-    adicional: snap.config?.preco_adicional != null ? Number(snap.config.preco_adicional) : null,
     automatica: Boolean(snap.config?.cobranca_automatica),
     planos: ordenarPlanos(snap.planos ?? []).map((p) => ({
       id: p.id, nome: p.nome, descricao: p.descricao, modulos: p.modulos ?? [], preco: Number(p.preco || 0),

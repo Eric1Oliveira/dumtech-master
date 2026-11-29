@@ -16,7 +16,7 @@ const CACHE = 'dum-offline-v1';
 const OFFLINE = new URL('offline.html', self.registration.scope).href;
 
 // Peças do app guardadas no aparelho (sw-cache.js + a lista do deploy). O deploy troca 'dev' pela versão.
-const DUM_BUILD = '48d8a6316763';
+const DUM_BUILD = 'c5dece39c556';
 self.DUM_ROOT = new URL('./', self.location).href;
 if (!LOCAL) {
   try {

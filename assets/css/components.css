@@ -1349,3 +1349,30 @@ body:has(.assistant) .toasts { right: calc(min(420px, 100vw - 32px) + 32px); }
   .hub-person__actions .btn { flex: 1; }
   .feed__item { flex-wrap: wrap; }
 }
+
+/* Produtos: a lista dos produtos da DumTech -------------------------------------------------- */
+.product-list { display: grid; gap: var(--s-4); margin-top: var(--gap-block); }
+.product-card { display: flex; align-items: center; gap: var(--s-5); padding: var(--s-5) var(--panel-x); border: 1px solid var(--line); border-radius: var(--r-xl); background: var(--surface); box-shadow: var(--shadow-card); color: var(--text); transition: border-color var(--dur) ease-out, transform 120ms ease-out; }
+.product-card:active { transform: scale(0.995); }
+.product-card__mark { display: grid; place-items: center; flex: none; width: 56px; height: 56px; border-radius: 16px; background: #13171c; color: #52c28f; font-family: var(--font-display); font-size: 28px; font-weight: 700; }
+.product-card__body { display: grid; gap: 6px; flex: 1; min-width: 0; }
+.product-card__head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
+.product-card__name { font-family: var(--font-display); font-size: var(--fs-xl); font-weight: 600; }
+.product-card__tagline { color: var(--text-2); font-size: var(--fs-sm); }
+.product-card__nums { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-6); margin-top: var(--s-2); }
+.product-card__num { display: grid; gap: 1px; }
+.product-card__num strong { font-size: var(--fs-lg); font-weight: 600; }
+.product-card__num small { color: var(--text-3); font-size: var(--fs-xs); }
+.product-card__num.is-warn strong { color: var(--danger); }
+.product-card__wait { color: var(--text-3); font-size: var(--fs-sm); }
+.product-card__go { flex: none; color: var(--text-3); }
+.product-card__go .icon { width: 22px; height: 22px; }
+@media (hover: hover) and (pointer: fine) {
+  .product-card:hover { border-color: var(--accent); }
+  .product-card:hover .product-card__go { color: var(--accent); }
+}
+@media (max-width: 640px) {
+  .product-card { align-items: flex-start; gap: var(--s-4); padding: var(--s-4); }
+  .product-card__mark { width: 46px; height: 46px; font-size: 22px; border-radius: 13px; }
+  .product-card__go { display: none; }
+}

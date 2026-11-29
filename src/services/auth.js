@@ -16,6 +16,8 @@ import { events } from '../core/events.js';
 import { can } from '../core/permissions.js';
 
 export async function restoreSession() {
+  // Já entrou antes: a lista de organizações sai junto com o perfil (a memória de leituras junta os dois pedidos).
+  if (data.auth.hasStoredSession()) data.orgs.listMine().catch(() => null);
   const user = await data.auth.getUser();
   setState({ user });
   return user;

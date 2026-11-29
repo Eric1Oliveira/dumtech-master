@@ -14,6 +14,7 @@ import { bindCommandPaletteShortcut } from '../shared/components/command-palette
 import { startNotifications, stopNotifications } from '../shared/components/notification-center.js';
 import { emptyState, loadError, toast, toastError } from '../shared/components/feedback.js';
 import { openDialog } from '../shared/components/dialog.js';
+import { keepUpdated } from '../shared/utils/sw-update.js';
 
 const root = /** @type {HTMLElement} */ (document.getElementById('app'));
 const APP_NAME = 'DUMTech Master';
@@ -176,7 +177,6 @@ window.addEventListener('hashchange', () => {
 bindCommandPaletteShortcut();
 boot();
 
-// Instalar como app: só no site publicado. Na máquina, o sw.js serve só para desligar workers de outros projetos.
-if ('serviceWorker' in navigator && location.protocol === 'https:' && !['localhost', '127.0.0.1'].includes(location.hostname)) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
-}
+// Instalar como app e abrir sem esperar a rede: só no site publicado. Na máquina, o sw.js serve só para desligar
+// workers de outros projetos.
+if (location.protocol === 'https:' && !['localhost', '127.0.0.1'].includes(location.hostname)) keepUpdated('sw.js');

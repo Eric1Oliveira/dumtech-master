@@ -17,6 +17,7 @@ import {
 import { buildModel, health, phoneRoute } from './model.js';
 import { welcomeScreen, pairScreen, lockScreen } from './entry.js';
 import { openCentral, barTabs } from './central.js';
+import { keepUpdated } from '../shared/utils/sw-update.js';
 import { end, rememberOrg, ensureEdit, warmEdit } from './session.js';
 import today from './views/today.js';
 import live from './views/live.js';
@@ -324,7 +325,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
 });
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => null);
+  keepUpdated('./sw.js', { scope: './' });
   // Toque num aviso com o app aberto: o sw.js manda a tela certa.
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data?.type === 'open') location.hash = phoneRoute(event.data.link);

@@ -1,4 +1,5 @@
-// Produtos DumTech (#/apps). Por enquanto o DumTech Hub:
+// Produtos DumTech (#/apps): a lista dos produtos da DumTech (src/apps/catalog.js); cada um abre o detalhe.
+// O DumTech Hub (#/apps/hub):
 //   #/apps/hub                 visão geral (online agora, precisa de você, uso, acontecimentos)
 //   #/apps/hub/clientes[/id]   clientes e a ficha
 //   #/apps/hub/vendas          vendas e pedidos da loja
@@ -17,7 +18,8 @@ import { confirmDialog } from '../../shared/components/dialog.js';
 import { emptyState, loadError, toast, toastError, errorMessage } from '../../shared/components/feedback.js';
 import { icon } from '../../shared/components/icons.js';
 import { HUB_API } from '../../apps/hub/config.js';
-import { hubModel } from '../../apps/hub/model.js';
+import { hubModel, dinheiro } from '../../apps/hub/model.js';
+import { PRODUCTS } from '../../apps/catalog.js';
 import { applySizes } from './ui.js';
 import { drawOverview } from './overview.js';
 import { drawClients, drawClient } from './clients.js';
@@ -33,8 +35,16 @@ const TABS = [
 ];
 const REFRESH_MS = 60_000;
 
-/** O último retrato do Hub (trocar de aba não espera a rede). */
+/** O último retrato do Hub (trocar de aba ou voltar da lista não espera a rede). */
 let cache = /** @type {{ org: string, snap: any, model: any, at: number } | null} */ (null);
+
+/** O retrato do Hub (o da memória, se tem menos de 1 minuto). @param {string} orgId */
+async function hubData(orgId, force = false) {
+  if (!force && cache?.org === orgId && Date.now() - cache.at < REFRESH_MS) return cache;
+  const snap = await data.apps.snapshot(orgId, 'hub');
+  cache = { org: orgId, snap, model: hubModel(snap), at: Date.now() };
+  return cache;
+}
 
 /**
  * @typedef {Object} HubView
@@ -52,9 +62,10 @@ let cache = /** @type {{ org: string, snap: any, model: any, at: number } | null
 export async function render({ root, route, signal }) {
   const { org } = getState();
   const parts = route.path.split('/').filter(Boolean);
+  if (!parts[1]) return renderList({ root, signal });
   if (parts[1] !== 'hub') {
-    history.replaceState(null, '', '#/apps/hub');
-    parts.splice(1, parts.length, 'hub');
+    setHtml(root, emptyState({ title: 'Produto não encontrado', text: 'Ele não está na lista de produtos da DumTech.', action: { label: 'Ver os produtos', href: '#/apps' } }));
+    return;
   }
   const tab = TABS.some((t) => t.id === parts[2]) ? parts[2] : '';
   const clientId = tab === 'clientes' ? parts[3] ?? null : null;
@@ -65,8 +76,8 @@ export async function render({ root, route, signal }) {
     root,
     html`<header class="page-head">
         <div>
-          <p class="eyebrow">${clientId ? html`<a class="back-link" href="#/apps/hub/clientes">${icon('arrowLeft')}Clientes do Hub</a>` : 'Produtos'}</p>
-          <h1 class="page-title hub-title"><span class="hub-mark" aria-hidden="true">D</span>DumTech Hub</h1>
+          <p class="eyebrow">${clientId ? html`<a class="back-link" href="#/apps/hub/clientes">${icon('arrowLeft')}Clientes do Hub</a>` : html`<a class="back-link" href="#/apps">${icon('arrowLeft')}Produtos</a>`}</p>
+          <h1 class="page-title hub-title"><span class="hub-mark" aria-hidden="true">H</span>DumTech Hub</h1>
           <p class="page-sub page-sub--row" data-sub><span class="muted">Carregando…</span></p>
         </div>
         <div class="page-actions" data-head></div>
@@ -108,11 +119,7 @@ export async function render({ root, route, signal }) {
   setHtml(head, html`${manage ? html`<a class="btn btn--primary" href="#/apps/hub/vendas?nova=1">${icon('plus')}<span>Registrar venda</span></a>` : ''}
     <button type="button" class="btn btn--secondary" data-action="refresh">${icon('refresh')}<span>Atualizar</span></button>`);
 
-  const load = async (force = false) => {
-    if (!force && cache?.org === org.id && Date.now() - cache.at < REFRESH_MS) return;
-    const snap = await data.apps.snapshot(org.id, 'hub');
-    cache = { org: org.id, snap, model: hubModel(snap), at: Date.now() };
-  };
+  const load = (force = false) => hubData(org.id, force);
 
   // Cada desenho tem o próprio sinal: redesenhar solta os ouvintes do desenho anterior.
   let drawCtl = new AbortController();
@@ -200,6 +207,59 @@ export async function render({ root, route, signal }) {
     view.reload().catch(() => {});
   }, REFRESH_MS);
   signal.addEventListener('abort', () => clearInterval(timer));
+}
+
+/**
+ * A lista dos produtos da DumTech: cada um com a situação da conexão e os números do dia; tocar abre o detalhe.
+ * @param {{ root: HTMLElement, signal: AbortSignal }} o
+ */
+async function renderList({ root, signal }) {
+  const { org } = getState();
+  document.title = 'Produtos — DUMTech Master';
+  setHtml(root, html`<header class="page-head"><div>
+      <h1 class="page-title">Produtos</h1>
+      <p class="page-sub">Os produtos da DumTech: quem usa, quanto entra e o que precisa de você em cada um</p>
+    </div></header>
+    <div class="product-list" data-list><div class="skeleton"></div></div>`);
+  const list = /** @type {HTMLElement} */ ($('[data-list]', root));
+  let links;
+  try {
+    links = await data.apps.list(org.id);
+  } catch (error) {
+    if (!signal.aborted) setHtml(list, loadError(error));
+    return;
+  }
+  if (signal.aborted) return;
+  const linkOf = (/** @type {string} */ kind) => links.links.find((l) => l.kind === kind) ?? null;
+  setHtml(list, html`${PRODUCTS.map((p) => {
+    const l = linkOf(p.kind);
+    const state = !l ? html`<span class="status-pill status-pill--muted">Não conectado</span>`
+      : l.status === 'expired' ? html`<span class="status-pill status-pill--danger">Desconectado</span>`
+      : html`<span class="status-pill status-pill--ok">Conectado</span>`;
+    return html`<a class="product-card" href="#/apps/${p.kind}">
+      <span class="product-card__mark" aria-hidden="true">${p.mark}</span>
+      <span class="product-card__body">
+        <span class="product-card__head"><span class="product-card__name">${p.name}</span>${state}</span>
+        <span class="product-card__tagline">${p.tagline}</span>
+        <span class="product-card__nums" data-nums="${p.kind}">${l?.status === 'connected'
+          ? html`<span class="product-card__wait">Buscando os números…</span>`
+          : html`<span class="product-card__wait">${l ? 'O produto recusou a sessão: conecte de novo.' : 'Conecte com a conta de administrador para ver clientes, uso e vendas.'}</span>`}</span>
+      </span>
+      <span class="product-card__go" aria-hidden="true">${icon('chevronRight')}</span>
+    </a>`;
+  })}`);
+  // Números de cada produto conectado (o do Hub fica guardado: abrir o detalhe em seguida é instantâneo).
+  if (linkOf('hub')?.status === 'connected') {
+    const slot = /** @type {HTMLElement} */ ($('[data-nums="hub"]', list));
+    hubData(org.id).then(({ model: m }) => {
+      if (signal.aborted) return;
+      const num = (/** @type {string} */ label, /** @type {unknown} */ value, warn = false) =>
+        html`<span class="product-card__num ${warn ? 'is-warn' : ''}"><strong class="mono">${value}</strong><small>${label}</small></span>`;
+      setHtml(slot, html`${num('online agora', m.online.length)}${num('usando o Hub', `${m.usando} de ${m.ativos}`)}${num('assinaturas por mês', dinheiro(m.mes.receita))}${num('precisa de você', m.fila.length, m.urgentes > 0)}`);
+    }).catch((error) => {
+      if (!signal.aborted) setHtml(slot, html`<span class="product-card__wait">${errorMessage(error)}</span>`);
+    });
+  }
 }
 
 /**

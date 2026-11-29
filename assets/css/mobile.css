@@ -550,3 +550,15 @@ button.m-item__action:disabled { opacity: 0.5; }
 @keyframes m-shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
 @media (prefers-reduced-motion: reduce) { .m-pin.is-checking span.is-on, .m-pin.is-wrong { animation: none; } }
 .m-central__title:focus { outline: none; }
+
+/* Produtos: a lista dos produtos da DumTech */
+.m-products { display: grid; gap: var(--s-3); margin: 0; padding: 0; list-style: none; }
+.m-product { display: flex; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); color: var(--text); transition: transform 100ms ease-out, background var(--dur) ease-out; }
+.m-product:active { transform: scale(0.99); background: var(--hover); }
+.m-product__mark { display: grid; place-items: center; flex: none; width: 48px; height: 48px; border-radius: 14px; background: #13171c; color: #52c28f; font-family: var(--font-display); font-size: 24px; font-weight: 700; }
+.m-product__body { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.m-product__body strong { font-family: var(--font-display); font-size: 19px; font-weight: 600; }
+.m-product__body small { color: var(--text-3); font-size: var(--fs-xs); line-height: 1.4; }
+.m-product__nums { color: var(--text-2); font-size: var(--fs-sm); }
+.m-product__nums b { color: var(--text); font-weight: 600; }
+.m-product > .icon { flex: none; width: 20px; height: 20px; color: var(--text-3); }

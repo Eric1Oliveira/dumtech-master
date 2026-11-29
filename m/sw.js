@@ -1,11 +1,19 @@
-// Service worker do DUM Celular (escopo m/). Não guarda telas nem dados: sem internet, mostra o
-// offline.html. Recebe os avisos (Web Push) e, no toque, abre a tela certa do app.
-// O cache tem o mesmo nome do sw.js da raiz (que apaga caches de outro nome ao atualizar).
+// Service worker do DUM Celular (escopo m/). Guarda as peças do app (nunca dados da empresa): abrir não espera
+// a rede. Sem internet, mostra o offline.html. Recebe os avisos (Web Push) e, no toque, abre a tela certa.
 
 const CACHE = 'dum-offline-v1';
 const OFFLINE = new URL('../offline.html', self.registration.scope).href;
 const ICON = new URL('../assets/images/icon-192.png', self.registration.scope).href;
 const BADGE = new URL('../assets/images/badge-96.png', self.registration.scope).href;
+
+// Peças do app guardadas no aparelho (sw-cache.js + a lista do deploy). O deploy troca 'dev' pela versão.
+const DUM_BUILD = '5e2c3bc71005';
+self.DUM_ROOT = new URL('../', self.location).href;
+try {
+  importScripts(`../sw-manifest.js?v=${DUM_BUILD}`, `../sw-cache.js?v=${DUM_BUILD}`);
+} catch {
+  self.dumCache = null; // desenvolvimento: sem lista, tudo vem da rede
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -15,20 +23,25 @@ self.addEventListener('install', (event) => {
       } catch {
         /* sem a página de offline: segue sem ela */
       }
-      await self.skipWaiting();
+      await self.dumCache?.install();
+      // Versão nova espera o app pedir (num momento seguro); a primeira com peças guardadas entra já.
+      if (!self.dumCache || (await self.dumCache.firstVersion())) await self.skipWaiting();
     })(),
   );
 });
 
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener('activate', (event) => event.waitUntil((async () => {
+  await self.clients.claim();
+  await self.dumCache?.cleanup();
+})()));
 
-/** Código do app (JS e CSS) sempre conferido com o servidor (resposta 304 é barata): o GitHub Pages deixa
- * 10 min em cache e o app aberto seguia na versão velha depois de publicar. @param {Request} req */
-const isCode = (req) => req.method === 'GET' && (req.destination === 'script' || req.destination === 'style')
-  && new URL(req.url).origin === self.location.origin;
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
+});
 
 self.addEventListener('fetch', (event) => {
-  if (isCode(event.request)) return event.respondWith(fetch(event.request, { cache: 'no-cache' }));
+  const hit = self.dumCache?.match(event.request);
+  if (hit) return event.respondWith(hit);
   if (event.request.mode !== 'navigate') return;
   event.respondWith(fetch(event.request).catch(async () => (await caches.match(OFFLINE)) ?? Response.error()));
 });

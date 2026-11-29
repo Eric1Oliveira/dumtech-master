@@ -10,6 +10,7 @@ import { data } from '../../services/data.js';
 import { hubModel, queueView, filterRows, QUICK, dinheiro, quando, relativo, TIPOS, ESTADOS_DE_USO, SITUACAO, LICENCA, TOM, modulo } from '../../apps/hub/model.js';
 import { ensureEdit } from '../session.js';
 import { empty, section, list, row, pill } from '../ui.js';
+import { PRODUCTS } from '../../apps/catalog.js';
 
 const FRESH_MS = 60_000;
 /** @type {{ org: string, model: any, at: number } | null} */
@@ -48,7 +49,7 @@ function overview(hm, manage) {
     ${section('Precisa de você', items.length
       ? html`<ul class="m-items">${items.map((i) => html`<li class="m-item m-item--${i.tone === 'error' ? 'error' : i.tone}">
           <div class="m-item__stack">
-            <a class="m-item__main" href="${i.clienteId ? `#/produtos/${i.clienteId}` : '#/produtos'}">
+            <a class="m-item__main" href="${i.clienteId ? `#/produtos/hub/${i.clienteId}` : '#/produtos/hub'}">
               <span class="m-item__icon" aria-hidden="true">${icon(/** @type {any} */ (i.icon))}</span>
               <span class="m-item__body"><strong>${i.title}</strong><small>${i.detail}</small></span>
             </a>
@@ -59,7 +60,7 @@ function overview(hm, manage) {
       : empty('Nada pendente no Hub', 'Nenhum pagamento a confirmar, teste acabando ou cliente sumido.'),
       items.length ? `${items.length} ${items.length === 1 ? 'item' : 'itens'}` : '')}
     ${section('Agora no Hub', hm.online.length
-      ? list(hm.online.map((/** @type {any} */ l) => row({ href: `#/produtos/${l.id}`, lead: html`<span class="m-live" aria-hidden="true"></span>`, title: l.nome,
+      ? list(hm.online.map((/** @type {any} */ l) => row({ href: `#/produtos/hub/${l.id}`, lead: html`<span class="m-live" aria-hidden="true"></span>`, title: l.nome,
           sub: `${l.onlineDesde ? `aberto ${relativo(l.onlineDesde)}` : 'aberto agora'}${l.versoes[0] ? ` · v${l.versoes[0]}` : ''}` })))
       : empty('Ninguém com o Hub aberto agora'))}
     ${section('Clientes', html`
@@ -73,7 +74,7 @@ function clientList(hm) {
   const rows = filterRows(hm.linhas, quick, search).slice(0, 60);
   return rows.length
     ? list(rows.map((/** @type {any} */ l) => row({
-        href: `#/produtos/${l.id}`, title: l.nome, sub: html`${usePill(l.uso)} ${l.online ? 'online agora' : l.visto ? `visto ${relativo(l.visto)}` : TIPOS[l.cliente.tipo] ?? 'sem licença'}`,
+        href: `#/produtos/hub/${l.id}`, title: l.nome, sub: html`${usePill(l.uso)} ${l.online ? 'online agora' : l.visto ? `visto ${relativo(l.visto)}` : TIPOS[l.cliente.tipo] ?? 'sem licença'}`,
         end: l.mensal ? dinheiro(l.mensal.valor) : '', endSub: l.mensal ? 'por mês' : TIPOS[l.cliente.tipo] ?? '' })))
     : empty('Nenhum cliente aqui', 'Troque o filtro ou a busca.');
 }
@@ -123,10 +124,47 @@ function client(hm, id, manage) {
     <a class="m-btn m-btn--block" href="#/completo/apps/hub/clientes/${id}">${icon('panel')}<span>Abrir a ficha completa</span></a>`;
 }
 
+/**
+ * A lista dos produtos da DumTech (o Hub é um deles); tocar abre o produto.
+ * @param {HTMLElement} slot @param {import('../model.js').Model} m @param {any} ctx
+ */
+async function productList(slot, m, ctx) {
+  let links;
+  try {
+    await ensureEdit();
+    links = (await data.apps.list(m.org.id)).links;
+  } catch (e) {
+    setHtml(slot, empty('Os produtos não abriram agora', e instanceof Error ? e.message : ''));
+    return;
+  }
+  if (!slot.isConnected) return;
+  const linkOf = (/** @type {string} */ kind) => links.find((/** @type {any} */ l) => l.kind === kind) ?? null;
+  const sub = (/** @type {string} */ kind) => {
+    const l = linkOf(kind);
+    return !l ? 'Não conectado: conecte no computador, em Produtos' : l.status === 'expired' ? 'Desconectado: conecte de novo no computador' : 'Conectado';
+  };
+  setHtml(slot, html`<ul class="m-products">${PRODUCTS.map((p) => html`<li><a class="m-product" href="#/produtos/${p.kind}">
+      <span class="m-product__mark" aria-hidden="true">${p.mark}</span>
+      <span class="m-product__body"><strong>${p.name}</strong><small>${p.tagline}</small>
+        <span class="m-product__nums" data-nums="${p.kind}">${sub(p.kind)}</span></span>
+      ${icon('chevronRight')}</a></li>`)}</ul>`);
+  if (linkOf('hub')?.status !== 'connected') return;
+  try {
+    const hm = await load(m.org.id, ctx.forceHub?.());
+    const nums = slot.querySelector('[data-nums="hub"]');
+    if (nums) setHtml(/** @type {HTMLElement} */ (nums), html`<b>${hm.online.length}</b> online · <b>${hm.usando}</b> de ${hm.ativos} usando · <b>${hm.fila.length}</b> precisa${hm.fila.length === 1 ? '' : 'm'} de você`);
+  } catch {
+    /* os números ficam para a próxima */
+  }
+}
+
 /** @param {HTMLElement} el @param {import('../model.js').Model} m @param {any} ctx */
 export async function mountHub(el, m, ctx) {
   const slot = /** @type {HTMLElement} */ (el.querySelector('[data-hub]'));
-  const route = ctx.route();
+  const [kind, clientId] = String(ctx.route().id ?? '').split('/');
+  if (!kind) return productList(slot, m, ctx);
+  if (kind !== 'hub') return setHtml(slot, empty('Produto não encontrado'));
+  const route = { id: clientId ?? null };
   const manage = m.can('apps.manage');
   let hm;
   try {

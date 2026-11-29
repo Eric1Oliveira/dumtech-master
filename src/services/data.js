@@ -3,6 +3,7 @@
 // (tests/support/fake-backend.js), que o smoke usa no lugar deste arquivo.
 
 import { supabaseBackend } from './supabase.js';
+import { cached } from './cache.js';
 
 /** @typedef {import('../core/state.js').User} User */
 /** @typedef {import('../core/state.js').OrgSummary} OrgSummary */
@@ -302,6 +303,7 @@ import { supabaseBackend } from './supabase.js';
  *   signOut: () => Promise<void>,
  *   adoptSession: (tokens: { access_token: string, refresh_token: string }) => Promise<void>,
  *   dropSession: () => Promise<void>,
+ *   hasStoredSession: () => boolean,
  *   requestPasswordReset: (email: string) => Promise<void>,
  *   updatePassword: (password: string) => Promise<void>,
  *   updateName: (name: string) => Promise<void>,
@@ -475,5 +477,5 @@ import { supabaseBackend } from './supabase.js';
  */
 
 /** @type {Backend} */
-/** O app usa só o Supabase; sem configuração, o boot mostra como ligar (src/core/app.js). */
-export const data = supabaseBackend;
+/** O app usa só o Supabase; sem configuração, o boot mostra como ligar (src/core/app.js). Leituras com memória curta (cache.js). */
+export const data = cached(supabaseBackend);

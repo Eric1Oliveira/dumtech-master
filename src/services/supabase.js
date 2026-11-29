@@ -254,6 +254,17 @@ export const supabaseBackend = {
       if (error) throw toError(error);
     },
 
+    /** Há login guardado neste navegador? (sem ir ao servidor: serve para adiantar as leituras do começo) */
+    hasStoredSession() {
+      try {
+        if (phoneMode()) return sessionStorage.getItem(PHONE_AUTH_KEY) !== null;
+        const ref = new URL(getSupabaseConfig().url).hostname.split('.')[0];
+        return localStorage.getItem(`sb-${ref}-auth-token`) !== null;
+      } catch {
+        return false;
+      }
+    },
+
     async adoptSession({ access_token, refresh_token }) {
       const sb = await getClient();
       unwrap(await sb.auth.setSession({ access_token, refresh_token }));

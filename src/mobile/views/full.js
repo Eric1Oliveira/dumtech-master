@@ -14,7 +14,10 @@ export function siteRoute(/** @type {string} */ path, /** @type {string | null} 
     case 'projetos': return id ? `projects/${id}` : 'projects';
     case 'propostas': return 'proposals';
     case 'clientes': return id ? `customers/${id}` : 'customers';
-    case 'produtos': return id ? `apps/hub/clientes/${id}` : 'apps/hub';
+    case 'produtos': {
+      const [kind, client] = String(id ?? '').split('/');
+      return !kind ? 'apps' : client ? `apps/${kind}/clientes/${client}` : `apps/${kind}`;
+    }
     case 'ajustes': return 'settings/mobile';
     default: return 'dashboard';
   }

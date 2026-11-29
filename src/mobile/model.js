@@ -112,8 +112,8 @@ export function health(m) {
 export function phoneRoute(link) {
   const [, area, id] = /^#\/([^/?]+)(?:\/([^/?]+))?/.exec(link ?? '') ?? [];
   if (area === 'apps') {
-    const client = /^#\/apps\/hub\/clientes\/([^/?]+)/.exec(link ?? '')?.[1];
-    return client ? `#/produtos/${client}` : '#/produtos';
+    const [, kind, client] = /^#\/apps(?:\/([^/?]+))?(?:\/clientes\/([^/?]+))?/.exec(link ?? '') ?? [];
+    return !kind ? '#/produtos' : client ? `#/produtos/${kind}/${client}` : `#/produtos/${kind}`;
   }
   switch (area) {
     case 'projects':

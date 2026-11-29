@@ -78,6 +78,11 @@ async function sharingKey(/** @type {string} */ orgId, /** @type {string} */ use
 export async function render(ctx) {
   const { org, user } = getState();
   if (session && (session.orgId !== org.id || session.userId !== user?.id)) session = null;
+  if (session) {
+    // Já aberto nesta aba: direto para a lista (as configurações só servem para criar ou abrir o cofre).
+    touch();
+    return renderOpen(ctx);
+  }
   setHtml(ctx.root, html`<div class="skeleton"></div>`);
   let settings;
   try {
@@ -176,6 +181,9 @@ function renderUnlock({ root, signal }, settings) {
     label.textContent = 'Conferindo…';
     errorBox.hidden = true;
     try {
+      // A lista (cifrada) vem do servidor enquanto a frase é conferida aqui: abrir não soma as duas esperas.
+      data.vault.list(org.id).catch(() => null);
+      data.vault.received(org.id).catch(() => null);
       const key = await unlockVault(String(new FormData(form).get('pass')), settings, org.id);
       session = { orgId: org.id, userId: user.id, key, privateKey: await sharingKey(org.id, user.id, key, settings) };
       window.dispatchEvent(new HashChangeEvent('hashchange'));

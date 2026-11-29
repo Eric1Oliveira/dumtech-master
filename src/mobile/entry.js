@@ -97,8 +97,10 @@ export async function pairScreen(root, code, done) {
  * @param {HTMLElement} root
  * @param {import('./device.js').Device} device
  * @param {{ unlocked: (snapshot: any) => void, revoked: () => void }} on
+ * @param {{ resume?: string | null }} [opts] resume = sessão do app a continuar (bloqueio que só cobriu a tela)
  */
-export function lockScreen(root, device, on) {
+export function lockScreen(root, device, on, opts = {}) {
+  const resume = opts.resume ?? undefined;
   const bio = Boolean(device.bio && device.credential);
   const size = Number(device.pinLength) >= 4 && Number(device.pinLength) <= 6 ? Number(device.pinLength) : 0;
   setHtml(root, html`<main class="m-entry m-lock">
@@ -166,7 +168,7 @@ export function lockScreen(root, device, on) {
     show('');
     draw();
     try {
-      const r = await api('unlock', { device: device.id, secret: device.secret, pin: typed });
+      const r = await api('unlock', { device: device.id, secret: device.secret, pin: typed, resume });
       if (device.pinLength !== typed.length) saveDevice({ ...device, pinLength: typed.length });
       finish(r);
     } catch (e) {
@@ -192,7 +194,7 @@ export function lockScreen(root, device, on) {
       if (checking || done) return; // o PIN chegou antes
       checking = true;
       draw();
-      finish(await api('unlock', { device: device.id, secret: device.secret, assertion }));
+      finish(await api('unlock', { device: device.id, secret: device.secret, assertion, resume }));
     } catch (e) {
       if (fail(e)) return;
       const cancelled = e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError');

@@ -562,3 +562,7 @@ button.m-item__action:disabled { opacity: 0.5; }
 .m-product__nums { color: var(--text-2); font-size: var(--fs-sm); }
 .m-product__nums b { color: var(--text); font-weight: 600; }
 .m-product > .icon { flex: none; width: 20px; height: 20px; color: var(--text-3); }
+
+/* Bloqueio que cobre a tela (5 min fora): o que estava por baixo fica intacto */
+.m-cover { position: fixed; inset: 0; width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--text); overflow-y: auto; overscroll-behavior: contain; }
+.m-cover::backdrop { background: var(--bg); }

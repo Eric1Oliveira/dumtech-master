@@ -201,9 +201,14 @@ export async function render({ root, route, signal }) {
     return;
   }
 
-  // "Online agora" muda sozinho: atualiza enquanto a aba está aberta e visível.
+  // "Online agora" muda sozinho: atualiza a Visão geral enquanto está visível — nunca no meio de um trabalho
+  // (digitando ou com janela aberta) e nunca nas outras abas, que têm formulário.
+  const working = () => {
+    const a = document.activeElement;
+    return Boolean(document.querySelector('dialog[open]') || (a && root.contains(a) && a.matches('input, textarea, select')));
+  };
   const timer = setInterval(() => {
-    if (document.visibilityState !== 'visible' || clientId) return;
+    if (document.visibilityState !== 'visible' || clientId || tab !== '' || working()) return;
     view.reload().catch(() => {});
   }, REFRESH_MS);
   signal.addEventListener('abort', () => clearInterval(timer));

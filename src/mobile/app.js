@@ -17,8 +17,8 @@ import {
 import { buildModel, health, phoneRoute } from './model.js';
 import { welcomeScreen, pairScreen, lockScreen } from './entry.js';
 import { openCentral, barTabs } from './central.js';
-import { keepUpdated } from '../shared/utils/sw-update.js';
-import { end, rememberOrg, ensureEdit, warmEdit } from './session.js';
+import { keepUpdated, updateIfSafe } from '../shared/utils/sw-update.js';
+import { end, rememberOrg, ensureEdit, warmEdit, renewEdit } from './session.js';
 import today from './views/today.js';
 import live from './views/live.js';
 import money from './views/money.js';
@@ -48,6 +48,21 @@ let lastHash = '';
 let installPrompt = null;
 /** O botão Atualizar busca o Hub de novo (a tela Hub usa o retrato dela por 1 minuto). */
 let forceHub = false;
+/** Bloqueio por tempo fora: a tela fica por baixo, intacta, até desbloquear. */
+let covered = /** @type {HTMLDialogElement | null} */ (null);
+let coveredAt = 0;
+
+/**
+ * Tem trabalho na tela? Digitando, com janela aberta, a Central aberta ou dentro do sistema completo.
+ * Nesses casos nada redesenha a tela sozinho: os dados novos esperam a próxima troca de tela.
+ */
+function busy() {
+  if (covered) return true;
+  if (VIEWS[parse().path]?.full) return true;
+  if (document.querySelector('dialog[open]')) return true;
+  const a = document.activeElement;
+  return Boolean(a && root.contains(a) && (a.matches('input, textarea, select') || /** @type {HTMLElement} */ (a).isContentEditable));
+}
 
 const parse = () => {
   const [path, ...rest] = location.hash.replace(/^#\/?/, '').split('/');
@@ -140,7 +155,7 @@ const ctx = {
       await ensureEdit();
       await work();
       toast(done);
-      await refresh();
+      await refresh(true);
       return true;
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Não deu certo.', 'error');
@@ -167,7 +182,9 @@ const ctx = {
   },
 };
 
+/** Bloquear agora (botão): encerra a sessão e o login de edição; a tela some. */
 async function lockNow() {
+  uncover();
   const s = getSession();
   if (s) api('lock', { session: s }).catch(() => null);
   await end();
@@ -214,10 +231,54 @@ async function load() {
   }
 }
 
-async function refresh() {
-  if (!model || !getSession()) return;
+/** @param {boolean} [manual] tocou em Atualizar ou acabou de editar */
+async function refresh(manual = false) {
+  if (!model || !getSession() || covered) return;
   forceHub = true;
-  if (await load()) drawApp(true);
+  if (!(await load())) return;
+  // Sistema completo: nunca redesenha (o trabalho está lá dentro). Com trabalho na tela, espera a próxima troca.
+  if (VIEWS[parse().path]?.full || (!manual && busy())) return;
+  drawApp(true);
+}
+
+/** Depois de 5 min fora: cobre a tela com o bloqueio. Nada por baixo é apagado nem recarregado. */
+function cover() {
+  const device = loadDevice();
+  if (!device || !model || covered) return lockNow();
+  clearInterval(timer);
+  coveredAt = Date.now();
+  const sheet = /** @type {HTMLDialogElement} */ (document.createElement('dialog'));
+  sheet.className = 'm-cover';
+  sheet.addEventListener('cancel', (event) => event.preventDefault()); // o voltar não fecha o bloqueio
+  document.body.append(sheet);
+  sheet.showModal(); // acima de tudo, inclusive de uma janela que estava aberta
+  covered = sheet;
+  root.inert = true;
+  lockScreen(/** @type {any} */ (sheet), device, {
+    unlocked: (snapshot) => {
+      const away = Date.now() - coveredAt;
+      uncover();
+      if (snapshot) adopt(snapshot);
+      schedule();
+      // Muito tempo fora: a sessão de edição pode ter vencido; abre outra sem mexer na tela.
+      if (away > 25 * 60e3) renewEdit();
+      if (!busy()) drawApp(true);
+    },
+    revoked: () => {
+      uncover();
+      end();
+      forgetDevice();
+      model = null;
+      welcomeScreen(root, 'revoked');
+    },
+  }, { resume: getSession() });
+}
+
+function uncover() {
+  covered?.close();
+  covered?.remove();
+  covered = null;
+  root.inert = false;
 }
 
 function schedule() {
@@ -268,7 +329,8 @@ function drawApp(keepScroll = false) {
   $('[data-refresh]', root)?.addEventListener('click', async (event) => {
     const button = /** @type {HTMLButtonElement} */ (event.currentTarget);
     button.classList.add('is-spinning');
-    await refresh();
+    await refresh(true);
+    button.classList.remove('is-spinning');
   });
   window.scrollTo(0, keepScroll && lastHash === location.hash ? y : 0);
   lastHash = location.hash;
@@ -292,6 +354,8 @@ async function start() {
   if (!device) return welcomeScreen(root, 'new');
   if (!getSession()) {
     model = null;
+    // Tela de bloqueio sem nada por baixo: momento seguro para passar para a versão nova, se já baixou.
+    if (await updateIfSafe()) return;
     return lockScreen(root, device, {
       unlocked: (snapshot) => {
         if (snapshot) adopt(snapshot);
@@ -306,7 +370,11 @@ async function start() {
 }
 
 // Liga tudo ---------------------------------------------------------------------------------------
-window.addEventListener('hashchange', () => (model && getSession() && parse().path !== 'parear' && parse().path !== 'ir' ? drawApp() : start()));
+window.addEventListener('hashchange', () => {
+  if (covered) return; // bloqueado: a tela de baixo só muda depois de desbloquear
+  if (model && getSession() && parse().path !== 'parear' && parse().path !== 'ir') drawApp();
+  else start();
+});
 window.addEventListener('beforeinstallprompt', (event) => {
   event.preventDefault();
   installPrompt = event;
@@ -316,8 +384,8 @@ document.addEventListener('visibilitychange', () => {
     hiddenAt = Date.now();
     return;
   }
-  if (getSession() && hiddenAt && Date.now() - hiddenAt > LOCK_AFTER) return lockNow();
-  if (model && Date.now() - loadedAt > 30e3) refresh();
+  if (getSession() && model && !covered && hiddenAt && Date.now() - hiddenAt > LOCK_AFTER) return cover();
+  if (model && !covered && Date.now() - loadedAt > 30e3) refresh();
 });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (!localStorage.getItem('dum.theme')) document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';

@@ -42,6 +42,15 @@ export function ensureEdit() {
   return opening;
 }
 
+/** Abre um login de edição novo por cima do atual (o anterior pode ter vencido com o app bloqueado). */
+export function renewEdit() {
+  if (!sessionStorage.getItem('dum.phone.auth')) return;
+  (async () => {
+    const r = await api('auth', { session: getSession() });
+    await (await dataLayer()).auth.adoptSession(r.auth);
+  })().catch(() => null);
+}
+
 /** Logo depois de abrir: deixa a edição pronta sem a pessoa esperar. */
 export const warmEdit = () => {
   ensureEdit().catch(() => null);

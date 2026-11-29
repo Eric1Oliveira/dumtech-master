@@ -7,7 +7,7 @@ const ICON = new URL('../assets/images/icon-192.png', self.registration.scope).h
 const BADGE = new URL('../assets/images/badge-96.png', self.registration.scope).href;
 
 // Peças do app guardadas no aparelho (sw-cache.js + a lista do deploy). O deploy troca 'dev' pela versão.
-const DUM_BUILD = '5e2c3bc71005';
+const DUM_BUILD = '2b87f31705ad';
 self.DUM_ROOT = new URL('../', self.location).href;
 try {
   importScripts(`../sw-manifest.js?v=${DUM_BUILD}`, `../sw-cache.js?v=${DUM_BUILD}`);
@@ -24,23 +24,29 @@ self.addEventListener('install', (event) => {
         /* sem a página de offline: segue sem ela */
       }
       await self.dumCache?.install();
-      // Versão nova espera o app pedir (num momento seguro); a primeira com peças guardadas entra já.
-      if (!self.dumCache || (await self.dumCache.firstVersion())) await self.skipWaiting();
+      // Assume já: as telas abertas continuam na versão delas (sw-cache.js), então ninguém é interrompido.
+      await self.skipWaiting();
     })(),
   );
 });
 
 self.addEventListener('activate', (event) => event.waitUntil((async () => {
+  await self.dumCache?.activate();
   await self.clients.claim();
-  await self.dumCache?.cleanup();
 })()));
 
+// A tela pergunta a versão dela (para saber se há versão nova esperando um momento seguro).
 self.addEventListener('message', (event) => {
-  if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
+  if (event.data?.type !== 'version' || !event.ports[0]) return;
+  const port = event.ports[0];
+  const current = self.dumCache?.version ?? null;
+  (self.dumCache ? self.dumCache.versionOf(event.source?.id ?? '') : Promise.resolve(null))
+    .then((mine) => port.postMessage({ mine, current }))
+    .catch(() => port.postMessage({ mine: null, current }));
 });
 
 self.addEventListener('fetch', (event) => {
-  const hit = self.dumCache?.match(event.request);
+  const hit = self.dumCache?.match(event.request, event.clientId);
   if (hit) return event.respondWith(hit);
   if (event.request.mode !== 'navigate') return;
   event.respondWith(fetch(event.request).catch(async () => (await caches.match(OFFLINE)) ?? Response.error()));

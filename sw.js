@@ -16,7 +16,7 @@ const CACHE = 'dum-offline-v1';
 const OFFLINE = new URL('offline.html', self.registration.scope).href;
 
 // Peças do app guardadas no aparelho (sw-cache.js + a lista do deploy). O deploy troca 'dev' pela versão.
-const DUM_BUILD = '5e2c3bc71005';
+const DUM_BUILD = '2b87f31705ad';
 self.DUM_ROOT = new URL('./', self.location).href;
 if (!LOCAL) {
   try {
@@ -31,8 +31,8 @@ self.addEventListener('install', (event) => {
     (async () => {
       if (!LOCAL) await (await caches.open(CACHE)).add(new Request(OFFLINE, { cache: 'reload' }));
       await self.dumCache?.install();
-      // Versão nova espera a página pedir (num momento seguro); a primeira com peças guardadas entra já.
-      if (LOCAL || !self.dumCache || (await self.dumCache.firstVersion())) await self.skipWaiting();
+      // Assume já: as telas abertas continuam na versão delas (sw-cache.js), então ninguém é interrompido.
+      await self.skipWaiting();
     })(),
   );
 });
@@ -41,9 +41,12 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      await Promise.all(keys.filter((key) => LOCAL || (key !== CACHE && !key.startsWith('dum-app-'))).map((key) => caches.delete(key)));
+      await Promise.all(keys.filter((key) => LOCAL || (key !== CACHE && key !== 'dum-pins' && !key.startsWith('dum-app-'))).map((key) => caches.delete(key)));
+      if (!LOCAL) {
+        await self.dumCache?.activate();
+        return self.clients.claim();
+      }
       await self.clients.claim();
-      if (!LOCAL) return self.dumCache?.cleanup();
       await self.registration.unregister();
       const tabs = await self.clients.matchAll({ type: 'window' });
       await Promise.all(tabs.map((tab) => tab.navigate(tab.url).catch(() => null)));
@@ -51,13 +54,19 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// A tela pergunta a versão dela (para saber se há versão nova esperando um momento seguro).
 self.addEventListener('message', (event) => {
-  if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
+  if (event.data?.type !== 'version' || !event.ports[0]) return;
+  const port = event.ports[0];
+  const current = self.dumCache?.version ?? null;
+  (self.dumCache ? self.dumCache.versionOf(event.source?.id ?? '') : Promise.resolve(null))
+    .then((mine) => port.postMessage({ mine, current }))
+    .catch(() => port.postMessage({ mine: null, current }));
 });
 
 self.addEventListener('fetch', (event) => {
   if (LOCAL) return;
-  const hit = self.dumCache?.match(event.request);
+  const hit = self.dumCache?.match(event.request, event.clientId);
   if (hit) return event.respondWith(hit);
   if (event.request.mode !== 'navigate') return;
   event.respondWith(

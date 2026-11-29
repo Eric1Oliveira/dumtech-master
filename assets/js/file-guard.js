@@ -14,3 +14,15 @@ if (location.protocol === 'file:') {
     );
   });
 }
+
+// Dentro de outra página só abre se for o próprio sistema (o app do celular mostra o completo dentro dele).
+// Outro site emoldurando o Master para enganar cliques vê a tela vazia: o GitHub Pages não manda X-Frame-Options.
+if (window.top !== window.self) {
+  let sameSite = false;
+  try {
+    sameSite = window.top.location.origin === location.origin;
+  } catch {
+    sameSite = false;
+  }
+  if (!sameSite) document.documentElement.style.display = 'none';
+}

@@ -53,6 +53,8 @@ export async function renderCustomerDetail({ root, module, signal }, id) {
   let stages = new Map();
   /** @type {import('../../services/data.js').PageMeta[]} páginas do Caderno ligadas ao cliente */
   let pages = [];
+  /** Cliente que veio de um produto DumTech (ficha do Hub). */
+  let hubRef = /** @type {string | null} */ (null);
 
   const load = async () => {
     let all;
@@ -68,6 +70,7 @@ export async function renderCustomerDetail({ root, module, signal }, id) {
     customer = all.find((c) => c.id === id);
     stages = new Map(products.map((p) => /** @type {[string, string]} */ ([p.id, p.status])));
     pages = canDo('workspace.view') ? (await data.pages.list(org.id).catch(() => [])).filter((p) => p.customerId === id && !p.archivedAt) : [];
+    hubRef = canDo('apps.view') ? ((await data.apps.refOf(org.id, id).catch(() => [])).find((r) => r.source === 'hub')?.externalId ?? null) : null;
     const mine = new Set(subs.map((s) => s.id));
     payments = payments.filter((p) => mine.has(p.subscriptionId));
   };
@@ -170,6 +173,13 @@ export async function renderCustomerDetail({ root, module, signal }, id) {
               </dl>
               ${c.notes ? html`<p class="prewrap detail-text">${c.notes}</p>` : ''}
             </section>
+            ${hubRef
+              ? html`<section class="panel hub-ref" aria-labelledby="hub-ref-title">
+                  <header class="panel__head"><h2 class="panel__title" id="hub-ref-title"><span class="hub-mark hub-mark--sm" aria-hidden="true">D</span>DumTech Hub</h2></header>
+                  <p class="panel__hint">Cliente do Hub: licença, uso, computadores e assinatura ficam na ficha de Produtos. O que ele pagou já está no FinanceSolux.</p>
+                  <a class="btn btn--secondary btn--sm" href="#/apps/hub/clientes/${hubRef}">${icon('layers')}<span>Abrir a ficha no Hub</span></a>
+                </section>`
+              : ''}
             <section class="panel" aria-labelledby="people-title">
               <header class="panel__head">
                 <h2 class="panel__title" id="people-title">Pessoas de contato</h2>

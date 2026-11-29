@@ -111,6 +111,10 @@ export function health(m) {
 /** Link do computador (aviso, item do Hoje) → tela do celular. @param {string | null | undefined} link */
 export function phoneRoute(link) {
   const [, area, id] = /^#\/([^/?]+)(?:\/([^/?]+))?/.exec(link ?? '') ?? [];
+  if (area === 'apps') {
+    const client = /^#\/apps\/hub\/clientes\/([^/?]+)/.exec(link ?? '')?.[1];
+    return client ? `#/produtos/${client}` : '#/produtos';
+  }
   switch (area) {
     case 'projects':
     case 'products':

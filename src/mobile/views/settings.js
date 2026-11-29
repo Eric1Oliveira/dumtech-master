@@ -13,6 +13,7 @@ export const PREFS = /** @type {const} */ ([
   { key: 'unstable', label: 'Site lento ou instável', hint: 'Antes de cair: no máximo um aviso por hora para cada site.' },
   { key: 'payment', label: 'Pagamento registrado', hint: 'Quando alguém da equipe marca uma mensalidade como paga.' },
   { key: 'proposal', label: 'Proposta respondida', hint: 'Quando alguém da equipe registra o aceite ou a recusa.' },
+  { key: 'apps', label: 'Produtos DumTech', hint: 'Cliente novo, venda, assinatura e quem parou de usar o Hub.' },
   { key: 'other', label: 'Tarefas e equipe', hint: 'Tarefa nova para você, celular ligado, senha compartilhada.' },
 ]);
 export const MORNING = /** @type {const} */ ([

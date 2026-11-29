@@ -3,6 +3,15 @@
 
 import { data } from './data.js';
 import { getState, setState, uiPrefs } from '../core/state.js';
+
+/** Aberto dentro do app do celular: a organização é a do celular. */
+const phoneOrg = () => {
+  try {
+    return sessionStorage.getItem('dum.phone.org');
+  } catch {
+    return null;
+  }
+};
 import { events } from '../core/events.js';
 import { can } from '../core/permissions.js';
 
@@ -53,7 +62,7 @@ export const updatePassword = (password) => data.auth.updatePassword(password);
 export async function loadOrganizations() {
   const { user, org: current } = getState();
   const orgs = await data.orgs.listMine();
-  const preferred = current?.id ?? uiPrefs.get(`org.${user?.id}`);
+  const preferred = current?.id ?? phoneOrg() ?? uiPrefs.get(`org.${user?.id}`);
   setState({ orgs, org: orgs.find((o) => o.id === preferred) ?? orgs[0] ?? null });
   return orgs;
 }

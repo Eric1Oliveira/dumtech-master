@@ -1208,3 +1208,144 @@ body:has(.assistant) .toasts { right: calc(min(420px, 100vw - 32px) + 32px); }
 .pair__done .icon { width: 22px; height: 22px; color: var(--ok); flex-shrink: 0; }
 .pair__done p { color: var(--text-2); font-size: var(--fs-sm); }
 @media (max-width: 640px) { .pair { grid-template-columns: 1fr; justify-items: center; } .pair__code { width: min(260px, 100%); } }
+
+/* Produtos DumTech (DumTech Hub) ------------------------------------------------ */
+.hub-title { display: inline-flex; align-items: center; gap: var(--s-3); }
+.hub-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: var(--r-md); background: #13171c; color: #52c28f; font-family: var(--font-display); font-size: 20px; font-weight: 700; }
+.hub-mark--sm { width: 22px; height: 22px; font-size: 13px; border-radius: var(--r-sm); margin-right: var(--s-2); vertical-align: middle; }
+.hub-ref .btn { margin-top: var(--s-3); }
+.hub-view { display: grid; gap: var(--gap-block); margin-top: var(--gap-block); }
+.stat-of { font-size: var(--fs-sm); font-weight: 500; color: var(--text-3); font-family: var(--font-sans); letter-spacing: 0; }
+.cell-title { font-weight: 600; color: var(--text); }
+.cell-title:hover { color: var(--accent); }
+.cell-sub { display: block; font-size: var(--fs-xs); color: var(--text-3); }
+.cell-stack { display: inline-grid; gap: 4px; justify-items: start; }
+
+/* módulos com a cor do Hub */
+.mods { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.mod { --mod: #75758a; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: var(--fs-2xs); font-weight: 600;
+  background: color-mix(in srgb, var(--mod) 13%, transparent); color: color-mix(in srgb, var(--mod) 72%, var(--text)); white-space: nowrap; }
+.mod::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--mod); }
+.mod.is-muted { opacity: 0.55; }
+.mod--estoque { --mod: #8a7bf8; }
+.mod--vendas { --mod: #d8574f; }
+.mod--financeiro { --mod: #2e9e6b; }
+.mod--orcamentos { --mod: #e0902f; }
+.mod--ordens { --mod: #4c7ef3; }
+.mod--clientes { --mod: #2fb6a6; }
+.mod--agenda { --mod: #c05fd4; }
+
+/* conexão */
+.presence { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; }
+.presence__dot, .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); flex: none; }
+.presence.is-on { color: var(--ok); font-weight: 600; }
+.presence.is-on .presence__dot, .live-dot.is-on { background: var(--ok); animation: hub-pulse 2.4s ease-out infinite; }
+.live-dot { display: inline-block; margin-right: var(--s-2); vertical-align: middle; }
+@keyframes hub-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 45%, transparent); } 70%, 100% { box-shadow: 0 0 0 7px transparent; } }
+@media (prefers-reduced-motion: reduce) { .presence.is-on .presence__dot, .live-dot.is-on { animation: none; } }
+
+/* faixa de uso de 30 dias */
+.use-strip { display: inline-flex; align-items: flex-end; gap: 2px; height: 18px; }
+.use-strip__day { width: 3px; height: var(--h, 6%); min-height: 2px; border-radius: 1px; background: var(--line); }
+.use-strip__day.is-used { background: var(--ok); }
+.use-strip--tall { display: flex; height: 64px; gap: 3px; margin-bottom: var(--s-4); }
+.use-strip--tall .use-strip__day { flex: 1; width: auto; border-radius: 2px; }
+.use-strip--tall .use-strip__day.is-used { background: color-mix(in srgb, var(--ok) 62%, transparent); }
+
+/* agora no Hub, uso, acontecimentos */
+.hub-online { display: grid; gap: var(--s-3); margin: 0; padding: 0; list-style: none; }
+.hub-online li { display: grid; gap: 4px; padding-top: var(--s-3); border-top: 1px solid var(--line); }
+.hub-online li:first-child { padding-top: 0; border-top: 0; }
+.hub-online__name { font-weight: 600; color: var(--text); }
+.hub-online small { font-size: var(--fs-xs); color: var(--text-3); }
+.hub-live__empty { font-size: var(--fs-sm); }
+.hub-bars { display: flex; align-items: flex-end; gap: 3px; height: 96px; }
+.hub-bars__bar { flex: 1; height: var(--h, 2%); min-height: 2px; border-radius: 2px 2px 0 0; background: color-mix(in srgb, var(--accent) 70%, transparent); }
+.hub-bars__axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: var(--fs-2xs); color: var(--text-3); }
+.feed { display: grid; margin: 0; padding: 0; list-style: none; }
+.feed__item { display: flex; align-items: flex-start; gap: var(--s-3); padding: 10px 0; border-top: 1px solid var(--line); }
+.feed__item:first-child { border-top: 0; padding-top: 0; }
+.feed__icon { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: var(--r-md); background: var(--bg-sunken); color: var(--text-2); }
+.feed__icon .icon { width: 15px; height: 15px; }
+.feed__item--sale .feed__icon { background: var(--ok-soft); color: var(--ok); }
+.feed__item--client .feed__icon { background: var(--accent-soft); color: var(--accent); }
+.feed__body { display: grid; gap: 2px; flex: 1; min-width: 0; font-size: var(--fs-sm); }
+.feed__body a { color: var(--text); font-weight: 500; }
+.feed__body small { font-size: var(--fs-xs); color: var(--text-3); }
+.feed__when { flex: none; font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; }
+.todo__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-2); }
+@media (hover: hover) and (pointer: fine) {
+  .hub-bars__bar:hover { background: var(--accent); }
+  .feed__body a:hover, .cell-title:hover { color: var(--accent); }
+}
+
+/* ficha do cliente */
+.hub-person { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-4); }
+.avatar--lg { width: 52px; height: 52px; font-size: var(--fs-md); background: var(--accent-soft); color: var(--accent); }
+.hub-person__text { display: grid; gap: 6px; flex: 1; min-width: 220px; }
+.hub-person__name { font-family: var(--font-display); font-size: var(--fs-xl); font-weight: 600; }
+.hub-person__actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.hub-mods, .hub-pcs, .hub-notes { display: grid; gap: var(--s-3); margin: 0; padding: 0; list-style: none; }
+.hub-mods li { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-3); font-size: var(--fs-sm); }
+.hub-mods li .muted { flex: 1; }
+.hub-pcs li, .hub-notes li { display: grid; gap: 2px; padding-top: var(--s-3); border-top: 1px solid var(--line); font-size: var(--fs-sm); }
+.hub-pcs li:first-child, .hub-notes li:first-child { padding-top: 0; border-top: 0; }
+.hub-pcs small, .hub-notes small { font-size: var(--fs-xs); color: var(--text-3); }
+.hub-pcs + .panel__hint { margin-top: var(--s-3); }
+.hub-followup { display: flex; align-items: center; gap: var(--s-2); margin-bottom: var(--s-4); font-size: var(--fs-sm); }
+.hub-followup > span { flex: 1; }
+.hub-followup .icon { width: 16px; height: 16px; color: var(--text-3); }
+.hub-sub-actions, .hub-danger__row, .hub-connect__actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-4); }
+.hub-danger__cancel { color: var(--danger); }
+.hub-note { display: flex; align-items: center; gap: var(--s-2); margin: 0; font-size: var(--fs-sm); color: var(--text-2); }
+.hub-note .icon { width: 16px; height: 16px; flex: none; color: var(--accent); }
+
+/* vendas por mês */
+.hub-months { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--s-2); align-items: end; height: 190px; }
+.hub-months__col { display: grid; grid-template-rows: auto 1fr auto; height: 100%; gap: 4px; text-align: center; }
+.hub-months__val { font-size: var(--fs-2xs); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hub-months__bar { align-self: end; height: var(--h, 1%); min-height: 2px; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--ok) 75%, transparent); }
+.hub-months__label { font-size: var(--fs-2xs); color: var(--text-3); text-transform: capitalize; }
+
+/* preços e planos */
+.hub-prices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap-block); align-items: start; }
+.hub-prices__plans { grid-column: 1 / -1; }
+.price-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.price-list li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s-3); padding: 10px 0; border-top: 1px solid var(--line); }
+.price-list li:first-child { border-top: 0; padding-top: 0; }
+.price-list__name { display: grid; gap: 2px; justify-items: start; font-size: var(--fs-sm); }
+.price-list__name small { font-size: var(--fs-xs); }
+.price-edit { display: inline-flex; align-items: center; gap: var(--s-2); }
+.price-edit__prefix { font-size: var(--fs-xs); color: var(--text-3); }
+.price-edit .input { width: 110px; text-align: right; }
+.plan-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--s-4); margin: 0; padding: 0; list-style: none; }
+.plan { display: grid; gap: var(--s-2); align-content: start; padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.plan.is-featured { border-color: var(--accent); }
+.plan__head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); }
+.plan__desc { font-size: var(--fs-xs); color: var(--text-2); }
+.plan__price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; margin: 0; }
+.plan__price > .mono { font-size: var(--fs-lg); font-weight: 600; }
+.plan__price small { font-size: var(--fs-xs); color: var(--text-3); }
+.plan .btn { justify-self: start; }
+.check-list { display: grid; gap: var(--s-2); margin: 0; padding: 0; border: 0; }
+.check-list legend { margin-bottom: var(--s-2); }
+
+/* conectar */
+.hub-connect { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: var(--gap-block); align-items: start; }
+.hub-connect__form { display: grid; gap: var(--s-4); max-width: 420px; margin-top: var(--s-4); }
+.hub-connect__form .btn { justify-self: start; }
+.hub-code { letter-spacing: 0.3em; font-size: var(--fs-lg); max-width: 180px; }
+.hub-points { display: grid; gap: var(--s-4); margin: var(--s-4) 0 0; padding: 0; list-style: none; }
+.hub-points li { display: flex; gap: var(--s-3); font-size: var(--fs-sm); color: var(--text-2); }
+.hub-points li strong { color: var(--text); }
+.hub-points .icon { width: 18px; height: 18px; flex: none; margin-top: 2px; color: var(--accent); }
+
+@media (max-width: 1100px) { .hub-connect { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 900px) { .hub-prices { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) {
+  .hub-months { height: 150px; gap: 3px; }
+  .hub-months__val { display: none; }
+  .hub-person { align-items: flex-start; }
+  .hub-person__actions .btn { flex: 1; }
+  .feed__item { flex-wrap: wrap; }
+}

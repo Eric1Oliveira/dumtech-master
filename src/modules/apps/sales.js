@@ -1,0 +1,107 @@
+// Vendas do DumTech Hub: quanto entrou por mês (loja e venda direta), os pedidos da loja esperando a chave e
+// "Registrar venda" (a mesma venda manual do painel). Nada daqui entra no Dinheiro nem no FinanceSolux:
+// esse dinheiro já está lá.
+
+import { html, setHtml, $, bindActions } from '../../shared/utils/dom.js';
+import { formatMoney, formatMonth } from '../../shared/utils/format.js';
+import { dataTable } from '../../shared/components/table.js';
+import { openDialog } from '../../shared/components/dialog.js';
+import { emptyState } from '../../shared/components/feedback.js';
+import { icon } from '../../shared/components/icons.js';
+import { dinheiro, data as dia, quando } from '../../apps/hub/model.js';
+import { modChips, applySizes } from './ui.js';
+
+const money = (/** @type {FormDataEntryValue | null} */ v) => {
+  const s = String(v ?? '').trim();
+  return s ? Number(s.replace(/\./g, '').replace(',', '.')) : null;
+};
+
+/** @param {import('./index.js').HubView} v @param {{ openSale?: boolean }} [o] */
+export function drawSales(v, { openSale = false } = {}) {
+  const s = v.model.vendas;
+  const pending = v.snap.pedidosLoja ?? [];
+  const top = Math.max(1, ...s.months.map((/** @type {any} */ m) => m.total));
+  setHtml(
+    v.root,
+    html`<dl class="stat-strip">
+        <div><dt>Vendido no mês</dt><dd class="mono">${formatMoney(s.month)}</dd><span class="stat-note">${s.monthCount} venda${s.monthCount === 1 ? '' : 's'}</span></div>
+        <div><dt>Em 12 meses</dt><dd class="mono">${formatMoney(s.year)}</dd><span class="stat-note">${s.yearCount} venda${s.yearCount === 1 ? '' : 's'}</span></div>
+        <div><dt>Ticket médio</dt><dd class="mono">${formatMoney(s.ticket)}</dd><span class="stat-note">por venda, em 12 meses</span></div>
+        <div><dt>Assinaturas</dt><dd class="mono">${formatMoney(v.model.mes.receita)}</dd><span class="stat-note">por mês · ${v.model.mes.emDia} em dia</span></div>
+      </dl>
+      <p class="hub-note">${icon('info')}<span>Vendas e mensalidades do Hub ficam só aqui. Elas não entram no Dinheiro nem no FinanceSolux, porque esse dinheiro já está lançado lá.</span></p>
+      <section class="panel" aria-labelledby="s-months">
+        <header class="panel__head"><h2 class="panel__title" id="s-months">Por mês</h2></header>
+        <div class="hub-months" role="img" aria-label="Vendas por mês nos últimos 12 meses">${s.months.map((/** @type {any} */ m) => html`<div class="hub-months__col">
+          <span class="hub-months__val mono">${m.total ? formatMoney(m.total).replace(/,00$/, '') : ''}</span>
+          <span class="hub-months__bar" data-h="${m.total ? Math.max(4, Math.round((m.total / top) * 100)) : 1}"></span>
+          <span class="hub-months__label">${formatMonth(m.key).slice(0, 3)}</span></div>`)}</div>
+      </section>
+      ${pending.length
+        ? html`<section class="panel" aria-labelledby="s-pending">
+            <header class="panel__head"><div><h2 class="panel__title" id="s-pending">Pedidos da loja esperando</h2><p class="panel__hint">Confira o pagamento e libere a chave</p></div></header>
+            <ul class="todo-list">${pending.map((/** @type {any} */ p) => html`<li class="todo todo--warn">
+              <span class="todo__icon" aria-hidden="true">${icon('package')}</span>
+              <div class="todo__body"><span class="todo__title">${p.nome} · ${dinheiro(p.total)}</span><small>${p.kit || 'kit'} · pediu ${quando(p.criado_em)}${p.email ? ` · ${p.email}` : ''}</small></div>
+              <div class="todo__actions">${v.manage ? html`<button type="button" class="btn btn--primary btn--sm" data-action="hub-act" data-op="order.approve" data-args="${JSON.stringify({ pedido: p.pedido_id, computadores: 1 })}"
+                data-done="Chave liberada para ${p.nome}." data-confirm="Liberar a chave de ${p.nome}? Confirme que o pagamento de ${dinheiro(p.total)} entrou.">Liberar chave</button>` : ''}</div>
+            </li>`)}</ul>
+          </section>`
+        : ''}
+      <section class="panel" aria-labelledby="s-list">
+        <header class="panel__head"><h2 class="panel__title" id="s-list">Vendas e pedidos</h2>
+          ${v.manage ? html`<div class="panel__tools"><button type="button" class="btn btn--primary btn--sm" data-action="new-sale">${icon('plus')}<span>Registrar venda</span></button></div>` : ''}</header>
+        <div data-table></div>
+      </section>`,
+  );
+  /** @type {HTMLElement} */ ($('[data-table]', v.root)).replaceChildren(dataTable({
+    label: 'Vendas do DumTech Hub',
+    rows: s.rows,
+    sort: { key: 'when', dir: 'desc' },
+    empty: emptyState({ title: 'Nenhuma venda em 12 meses', text: 'Vendas da loja e diretas aparecem aqui.', compact: true }),
+    columns: [
+      { key: 'when', label: 'Quando', sortValue: (r) => r.quando, render: (r) => dia(r.quando) },
+      { key: 'name', label: 'Cliente', sortValue: (r) => r.nome, render: (r) => (r.clienteId ? html`<a href="#/apps/hub/clientes/${r.clienteId}">${r.nome}</a>` : r.nome) },
+      { key: 'items', label: 'O que levou', hideOnMobile: true, render: (r) => r.itens || html`<span class="muted">—</span>` },
+      { key: 'channel', label: 'Canal', hideOnMobile: true, sortValue: (r) => r.canal, render: (r) => r.canal },
+      { key: 'state', label: 'Situação', sortValue: (r) => Number(r.feita), render: (r) => html`<span class="status-pill status-pill--${r.feita ? 'ok' : 'warn'}">${r.feita ? 'Vendida' : 'Aguardando'}</span>` },
+      { key: 'total', label: 'Valor', align: 'end', sortValue: (r) => r.total, render: (r) => html`<span class="mono">${dinheiro(r.total)}</span>${r.desconto ? html`<small class="cell-sub">${r.cupom ? `cupom ${r.cupom}` : 'com desconto'}</small>` : ''}` },
+    ],
+  }));
+  applySizes(v.root);
+
+  const modules = (v.snap.produtos ?? []).filter((/** @type {any} */ p) => p.ativo);
+  const newSale = () => openDialog({
+    title: 'Registrar venda',
+    description: 'A mesma venda direta do Painel DumTech: cria o cliente (ou usa o que já existe pelo e-mail) e a licença com os módulos. A chave sai na ficha.',
+    wide: true,
+    body: html`<div class="form-grid">
+      <label class="field"><span class="field__label">Nome do cliente</span><input class="input" name="nome" required maxlength="120" autocomplete="off"></label>
+      <label class="field"><span class="field__label">E-mail</span><input class="input" type="email" name="email" maxlength="200" placeholder="opcional" autocomplete="off"></label>
+      <label class="field"><span class="field__label">WhatsApp</span><input class="input" type="tel" name="telefone" maxlength="30" placeholder="opcional" autocomplete="off"></label>
+      <label class="field"><span class="field__label">Valor da venda (R$)</span><input class="input mono" name="total" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>
+      <label class="field"><span class="field__label">Tipo</span><select class="input" name="tipo"><option value="vitalicia">Vitalícia (paga uma vez)</option><option value="assinatura">Assinatura (vence)</option><option value="teste">Teste (vence)</option></select></label>
+      <label class="field"><span class="field__label">Vale até</span><input class="input" type="date" name="expiraEm"><span class="field__hint">Só para assinatura ou teste</span></label>
+      <label class="field"><span class="field__label">Computadores</span><input class="input mono" type="number" name="computadores" min="1" max="50" value="1"></label>
+      <label class="field"><span class="field__label">Referência</span><input class="input" name="referencia" maxlength="120" placeholder="opcional (nº do Pix, pedido…)" autocomplete="off"></label>
+      <fieldset class="form-grid__full check-list"><legend class="field__label">Módulos</legend>
+        ${modules.map((/** @type {any} */ p) => html`<label class="check"><input type="checkbox" name="mod" value="${p.codigo}"><span>${modChips([p.codigo])} <small class="muted">${dinheiro(p.preco)}</small></span></label>`)}
+      </fieldset>
+    </div>`,
+    submitLabel: 'Registrar venda',
+    onSubmit: async (f) => {
+      const modulos = f.getAll('mod').map(String);
+      if (!modulos.length) throw new Error('Marque os módulos que ele comprou.');
+      const nome = String(f.get('nome') ?? '').trim();
+      await v.act('sale.manual', {
+        nome, email: f.get('email'), telefone: f.get('telefone'), total: money(f.get('total')), tipo: f.get('tipo'),
+        expiraEm: f.get('expiraEm') || null, computadores: Number(f.get('computadores') || 1), referencia: f.get('referencia'), modulos,
+      }, `Venda de ${nome} registrada no Hub.`);
+    },
+  });
+  bindActions(v.root, { 'new-sale': () => { newSale(); } }, v.signal);
+  if (openSale && v.manage) {
+    history.replaceState(null, '', '#/apps/hub/vendas');
+    newSale();
+  }
+}

@@ -17,7 +17,22 @@ import { fromRow, toRow, toSnake, personName, fromCustomerRow, mapAmount, mapPro
 
 /** @typedef {import('@supabase/supabase-js').SupabaseClient} SupabaseClient */
 
-const SDK_PATH = 'assets/js/vendor/supabase.js';
+// Absoluto a partir deste arquivo: o app do celular (m/) também carrega o SDK.
+const SDK_PATH = new URL('../../assets/js/vendor/supabase.js', import.meta.url).href;
+
+/**
+ * Celular (m/) e o sistema completo aberto dentro dele: o login fica só nesta aba (sessionStorage), nunca no
+ * navegador, e acaba quando o app bloqueia (a função mobile encerra a sessão no servidor).
+ */
+export const PHONE_AUTH_KEY = 'dum.phone.auth';
+const phoneMode = () => {
+  if (/** @type {any} */ (globalThis).DUM_PHONE === true) return true;
+  try {
+    return sessionStorage.getItem(PHONE_AUTH_KEY) !== null;
+  } catch {
+    return false;
+  }
+};
 
 /** Configuração pública gerada pelo env.js (tools/env.js). */
 export function getSupabaseConfig() {
@@ -38,7 +53,9 @@ export function getClient() {
   clientPromise ??= loadSdk().then((sdk) => {
     const { url, anonKey } = getSupabaseConfig();
     return sdk.createClient(url, anonKey, {
-      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+      auth: phoneMode()
+        ? { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storage: sessionStorage, storageKey: PHONE_AUTH_KEY }
+        : { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
     });
   });
   return clientPromise;
@@ -147,16 +164,18 @@ async function invokeFunction(name, body) {
   if (!error) return result;
   const response = /** @type {any} */ (error).context;
   let message = error.message;
+  let code = '';
   try {
     const json = await response?.json();
     if (json?.error) message = json.error;
+    code = json?.code ?? '';
   } catch {
     /* resposta sem JSON */
   }
-  if (response?.status === 404 || /failed to send a request/i.test(message)) {
+  if ((response?.status === 404 && !code) || /failed to send a request/i.test(message)) {
     message = `A Edge Function ${name} ainda não foi publicada neste projeto Supabase.`;
   }
-  throw new Error(message);
+  throw Object.assign(new Error(message), { code });
 }
 
 /** Linha de finance_items → FinanceItem. @returns {import('./data.js').FinanceItem} */
@@ -230,8 +249,24 @@ export const supabaseBackend = {
 
     async signOut() {
       const sb = await getClient();
-      const { error } = await sb.auth.signOut();
+      // No celular, sair encerra só este login (os computadores continuam entrados).
+      const { error } = await sb.auth.signOut(phoneMode() ? { scope: 'local' } : undefined);
       if (error) throw toError(error);
+    },
+
+    async adoptSession({ access_token, refresh_token }) {
+      const sb = await getClient();
+      unwrap(await sb.auth.setSession({ access_token, refresh_token }));
+    },
+
+    async dropSession() {
+      const sb = await getClient();
+      await sb.auth.signOut({ scope: 'local' }).catch(() => null);
+      try {
+        sessionStorage.removeItem(PHONE_AUTH_KEY);
+      } catch {
+        /* sem sessionStorage */
+      }
     },
 
     async requestPasswordReset(email) {
@@ -800,6 +835,34 @@ export const supabaseBackend = {
     async setLimit(orgId, max) {
       const sb = await getClient();
       unwrap(await sb.rpc('mobile_set_limit', { p_org: orgId, p_max: max }));
+    },
+  },
+
+  apps: {
+    async list(orgId) {
+      const sb = await getClient();
+      return unwrap(await sb.rpc('apps_list', { p_org: orgId }));
+    },
+    async connect(orgId, kind, { url, anon, email, password, code }) {
+      return invokeFunction('apps', { action: 'connect', org: orgId, kind, url, anon, email, password, code });
+    },
+    async disconnect(orgId, kind) {
+      const sb = await getClient();
+      unwrap(await sb.rpc('apps_disconnect', { p_org: orgId, p_kind: kind }));
+    },
+    async snapshot(orgId, kind) {
+      return invokeFunction('apps', { action: 'snapshot', org: orgId, kind });
+    },
+    async detail(orgId, kind, clientId) {
+      return invokeFunction('apps', { action: 'detail', org: orgId, kind, client: clientId });
+    },
+    async act(orgId, kind, op, args) {
+      return (await invokeFunction('apps', { action: 'act', org: orgId, kind, op, args })).result;
+    },
+    async refOf(orgId, customerId) {
+      const sb = await getClient();
+      const rows = unwrap(await sb.from('customer_refs').select('source, external_id').eq('org_id', orgId).eq('customer_id', customerId));
+      return /** @type {any[]} */ (rows).map((r) => ({ source: r.source, externalId: r.external_id }));
     },
   },
 

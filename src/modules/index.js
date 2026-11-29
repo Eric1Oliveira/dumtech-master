@@ -92,6 +92,17 @@ export const MODULES = [
     load: () => import('./finance/index.js'),
   },
   {
+    id: 'apps',
+    code: 'PRD',
+    icon: 'layers',
+    name: 'Produtos',
+    group: '',
+    permission: 'apps.view',
+    summary: 'Os produtos da DumTech (DumTech Hub): quem está online, uso, vendas, assinaturas e preços.',
+    keywords: 'hub dumtech licença chave módulo plano assinatura mensalidade vendas painel online teste',
+    load: () => import('./apps/index.js'),
+  },
+  {
     id: 'vault',
     code: 'VLT',
     icon: 'shield',

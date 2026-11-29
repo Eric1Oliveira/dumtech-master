@@ -1,18 +1,22 @@
-// DUM Celular (m/): o DUM Master no bolso, só para ver. Fluxo:
+// DUM Celular (m/): o DUM Master no bolso. Fluxo:
 //   sem aparelho → "ainda não ligado"   ·   #/parear/<código> → nome + PIN + digital
-//   aparelho sem sessão → bloqueio (digital ou PIN)   ·   sessão → telas (Hoje, No ar, Dinheiro, Projetos, Clientes)
+//   aparelho sem sessão → bloqueio (digital ou PIN)   ·   sessão → telas (Hoje, No ar, Dinheiro, Projetos, Clientes, Hub)
+//   As telas leem pelo retrato; editar usa o login da pessoa só desta aba (mesmas regras do site), e
+//   #/completo/<tela do site> abre o sistema inteiro aqui dentro.
 // Bloqueia sozinho depois de 5 min fora da tela. Atualiza a cada minuto com a tela aberta.
 
+import './boot.js';
 import { html, setHtml, $, $$ } from '../shared/utils/dom.js';
 import { formatRelative } from '../shared/utils/format.js';
 import { icon } from '../shared/components/icons.js';
 import { api, isConfigured } from './api.js';
 import {
-  loadDevice, forgetDevice, getSession, clearSession, pushSupported, pushIntent, setPushIntent,
+  loadDevice, forgetDevice, getSession, pushSupported, pushIntent, setPushIntent,
   currentSubscription, subscribe, unsubscribe, subscriptionPayload,
 } from './device.js';
 import { buildModel, health, phoneRoute } from './model.js';
 import { welcomeScreen, pairScreen, lockScreen } from './entry.js';
+import { end, rememberOrg, ensureEdit } from './session.js';
 import today from './views/today.js';
 import live from './views/live.js';
 import money from './views/money.js';
@@ -20,12 +24,14 @@ import projects, { proposals } from './views/projects.js';
 import customers from './views/customers.js';
 import inbox from './views/inbox.js';
 import settings, { ready } from './views/settings.js';
+import hub from './views/hub.js';
+import full, { siteRoute } from './views/full.js';
 
 const LOCK_AFTER = 5 * 60e3;
 const REFRESH_EVERY = 60e3;
 
 /** @type {Record<string, any>} */
-const VIEWS = { hoje: today, 'no-ar': live, dinheiro: money, projetos: projects, propostas: proposals, clientes: customers, avisos: inbox, ajustes: settings, pronto: ready };
+const VIEWS = { hoje: today, 'no-ar': live, dinheiro: money, projetos: projects, propostas: proposals, clientes: customers, produtos: hub, avisos: inbox, ajustes: settings, pronto: ready, completo: full };
 
 /** @type {{ id: string, label: string, icon: import('../shared/components/icons.js').IconName, can: (m: import('./model.js').Model) => boolean }[]} */
 const TABS = [
@@ -34,6 +40,7 @@ const TABS = [
   { id: 'dinheiro', label: 'Dinheiro', icon: 'wallet', can: (m) => Boolean(m.money) },
   { id: 'projetos', label: 'Projetos', icon: 'package', can: (m) => m.can('products.view') },
   { id: 'clientes', label: 'Clientes', icon: 'users', can: (m) => m.can('customers.view') },
+  { id: 'produtos', label: 'Hub', icon: 'layers', can: (m) => m.can('apps.view') },
 ];
 const TAB_OF = /** @type {Record<string, string>} */ ({ propostas: 'projetos' });
 
@@ -46,6 +53,8 @@ let timer = 0;
 let lastHash = '';
 /** @type {any} */
 let installPrompt = null;
+/** O botão Atualizar busca o Hub de novo (a tela Hub usa o retrato dela por 1 minuto). */
+let forceHub = false;
 
 const parse = () => {
   const [path, ...rest] = location.hash.replace(/^#\/?/, '').split('/');
@@ -65,12 +74,12 @@ function toast(text, kind = 'ok') {
 }
 
 /** Confirmação no padrão do sistema (dialog nativo, sem biblioteca). @param {string} title @param {string} text */
-function confirmBox(title, text) {
+function confirmBox(title, text, ok = 'Desligar', danger = true) {
   return new Promise((resolve) => {
     const d = document.createElement('dialog');
     d.className = 'm-dialog';
     setHtml(d, html`<form method="dialog"><h2>${title}</h2><p>${text}</p>
-      <div class="m-dialog__actions"><button class="m-btn" value="no">Cancelar</button><button class="m-btn m-btn--danger" value="yes">Desligar</button></div></form>`);
+      <div class="m-dialog__actions"><button class="m-btn" value="no">Cancelar</button><button class="m-btn ${danger ? 'm-btn--danger' : 'm-btn--primary'}" value="yes">${ok}</button></div></form>`);
     d.addEventListener('close', () => {
       resolve(d.returnValue === 'yes');
       d.remove();
@@ -124,12 +133,33 @@ async function syncPush() {
 const ctx = {
   ...pushCtx,
   toast,
-  confirm: confirmBox,
+  /** @param {string} title @param {string} text @param {string} [ok] */
+  confirm: (title, text, ok) => confirmBox(title, text, ok ?? 'Desligar', !ok),
+  route: () => parse(),
+  forceHub: () => {
+    const f = forceHub;
+    forceHub = false;
+    return f;
+  },
+  /** Edição pelo celular: login da pessoa, faz, avisa e atualiza. @param {() => Promise<unknown>} work @param {string} done */
+  async edit(work, done) {
+    try {
+      await ensureEdit();
+      await work();
+      toast(done);
+      await refresh();
+      return true;
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Não deu certo.', 'error');
+      return false;
+    }
+  },
   rerender: () => drawApp(true),
   lock: () => lockNow(),
   async forget() {
     await api('forget', { session: getSession() }).catch(() => null);
     await unsubscribe().catch(() => null);
+    await end();
     forgetDevice();
     model = null;
     welcomeScreen(root, 'forgot');
@@ -144,10 +174,10 @@ const ctx = {
   },
 };
 
-function lockNow() {
+async function lockNow() {
   const s = getSession();
   if (s) api('lock', { session: s }).catch(() => null);
-  clearSession();
+  await end();
   model = null;
   start();
 }
@@ -155,18 +185,20 @@ function lockNow() {
 async function load() {
   try {
     model = buildModel(await api('snapshot', { session: getSession() }));
+    rememberOrg(model.org.id);
     loadedAt = Date.now();
     syncPush();
     return true;
   } catch (e) {
     const code = /** @type {any} */ (e).code;
     if (code === 'locked') {
-      clearSession();
+      await end();
       model = null;
       start();
       return false;
     }
     if (code === 'revoked') {
+      await end();
       forgetDevice();
       model = null;
       welcomeScreen(root, 'revoked');
@@ -186,6 +218,7 @@ async function load() {
 
 async function refresh() {
   if (!model || !getSession()) return;
+  forceHub = true;
   if (await load()) drawApp(true);
 }
 
@@ -212,7 +245,7 @@ function drawApp(keepScroll = false) {
   const unread = m.notifications.filter((n) => !n.readAt).length;
   const tab = TAB_OF[route.path] ?? route.path;
   const y = window.scrollY;
-  setHtml(root, html`<div class="m-app" data-health="${health(m)}">
+  setHtml(root, html`<div class="m-app ${view.full ? 'is-full' : ''}" data-health="${health(m)}">
     <header class="m-bar">
       ${back ? html`<a class="m-bar__btn m-bar__back" href="${back}" aria-label="Voltar">${icon('arrowLeft')}</a>` : ''}
       <div class="m-bar__titles"><span class="m-bar__org">${m.org.name}</span><h1 class="m-bar__title">${view.title(m, route)}</h1></div>
@@ -221,7 +254,8 @@ function drawApp(keepScroll = false) {
       <a class="m-bar__btn" href="#/ajustes" aria-label="Ajustes deste celular">${icon('settings')}</a>
     </header>
     <main class="m-main">${view.render(m, route, ctx)}
-      <p class="m-updated">Atualizado ${formatRelative(m.generatedAt)}</p></main>
+      ${view.full ? '' : html`<a class="m-fullink" href="#/completo/${siteRoute(route.path, route.id)}">${icon('panel')}<span>Fazer mais no sistema completo</span></a>
+      <p class="m-updated">Atualizado ${formatRelative(m.generatedAt)}</p>`}</main>
     <nav class="m-tabs" aria-label="Telas">${TABS.filter((t) => t.can(m)).map((t) => html`<a class="m-tab ${t.id === tab ? 'is-active' : ''}" href="#/${t.id}" ${t.id === tab ? html`aria-current="page"` : ''}>${icon(t.icon)}<span>${t.label}</span></a>`)}</nav>
   </div>`);
   for (const el of $$('[data-w]', root)) el.style.setProperty('--w', `${Math.max(0, Math.min(100, Number(el.dataset.w) || 0))}%`);

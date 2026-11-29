@@ -1,11 +1,12 @@
-// Hoje no celular: o veredito numa linha, os números do mês, o que precisa de você (com o
-// WhatsApp da cobrança pronto) e os sites publicados. Mesma montagem do computador (todayBoard).
+// Hoje no celular: o veredito numa linha, os números do mês, o que precisa de você (com o WhatsApp da
+// cobrança pronto, "Recebi" e "Feito") e os sites publicados. Mesma montagem do computador (todayBoard).
 
 import { html } from '../../shared/utils/dom.js';
 import { formatMoney, formatDate } from '../../shared/utils/format.js';
 import { dayLabel, greeting } from '../../core/today.js';
 import { whatsappLink } from '../../core/customers.js';
-import { billingMessage } from '../../core/billing.js';
+import { billingMessage, monthKey } from '../../core/billing.js';
+import { data } from '../../services/data.js';
 import { icon } from '../../shared/components/icons.js';
 import { verdict, phoneRoute } from '../model.js';
 import { empty, section, list, row, monitorPill } from '../ui.js';
@@ -50,12 +51,16 @@ export default {
         t.items.length
           ? html`<ul class="m-items">${t.items.map((i) => {
               const wa = i.kind === 'billing' ? chargeLink(i, m) : null;
+              const paid = i.kind === 'billing' && m.can('customers.manage');
+              const done = i.kind === 'task' && m.can('projects.manage');
               return html`<li class="m-item m-item--${i.tone}">
                 <a class="m-item__main" href="${phoneRoute(i.href)}">
                   <span class="m-item__icon" aria-hidden="true">${icon(KIND_ICON[/** @type {keyof typeof KIND_ICON} */ (i.kind)] ?? 'info')}</span>
                   <span class="m-item__body"><strong>${i.title}</strong><small>${i.context}${i.date ? ` · ${dayLabel(i.date, m.todayKey)}` : ''}</small></span>
                 </a>
                 ${wa ? html`<a class="m-item__action" href="${wa}" target="_blank" rel="noopener noreferrer">${icon('message')}<span>WhatsApp</span></a>` : ''}
+                ${paid ? html`<button type="button" class="m-item__action" data-today="paid" data-id="${i.id}">${icon('check')}<span>Recebi</span></button>` : ''}
+                ${done ? html`<button type="button" class="m-item__action" data-today="done" data-id="${i.id}">${icon('check')}<span>Feito</span></button>` : ''}
               </li>`;
             })}</ul>`
           : empty('Nada pendente', 'Nada fora do ar, nenhuma cobrança atrasada, nenhum vencimento perto.'),
@@ -68,5 +73,25 @@ export default {
             return row({ href: `#/projetos/${p.id}`, title: p.name, sub: site ? monitorPill(site) : 'sem verificação', end: monthly ? formatMoney(monthly) : '', endSub: monthly ? 'por mês' : '' });
           })))
         : ''}`;
+  },
+  /** "Recebi" e "Feito": as mesmas gravações do computador, com o login deste celular. @param {HTMLElement} el @param {import('../model.js').Model} m @param {any} ctx */
+  mount(el, m, ctx) {
+    el.addEventListener('click', async (event) => {
+      const b = /** @type {HTMLButtonElement | null} */ (/** @type {HTMLElement} */ (event.target).closest('[data-today]'));
+      if (!b) return;
+      if (b.dataset.today === 'paid') {
+        const bill = m.today?.billings.find((x) => x.subId === b.dataset.id);
+        if (!bill) return;
+        const month = monthKey(m.todayKey);
+        if (!(await ctx.confirm('Recebi o pagamento?', `${bill.customerName} · ${bill.productName}: ${bill.amountLabel}, mensalidade de ${month.slice(5)}/${month.slice(0, 4)}.`, 'Recebi'))) return;
+        b.disabled = true;
+        await ctx.edit(() => data.payments.save(m.org.id, /** @type {any} */ ({ subscriptionId: bill.subId, month, amount: bill.sub.monthlyAmount, paidOn: m.todayKey, note: 'Registrado pelo celular' })), 'Pagamento registrado.');
+      } else {
+        const task = m.tasks.find((x) => x.id === b.dataset.id);
+        if (!task) return;
+        b.disabled = true;
+        await ctx.edit(() => data.tasks.save(m.org.id, /** @type {any} */ ({ ...task, status: 'done' }), task.id), 'Tarefa feita.');
+      }
+    });
   },
 };

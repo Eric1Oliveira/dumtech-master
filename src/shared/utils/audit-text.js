@@ -151,6 +151,14 @@ export function describeAudit({ action, data = {} }) {
       return `ligou o celular “${data.name}” (app no celular)`;
     case 'mobile.revoked':
       return `desligou o celular “${data.name}”`;
+    case 'apps.connected':
+      return `conectou o DumTech Hub (conta ${data.account})`;
+    case 'apps.disconnected':
+      return 'desconectou o DumTech Hub';
+    case 'apps.customers':
+      return `trouxe ${data.created} cliente(s) do DumTech Hub para Clientes${data.linked ? ` e ligou ${data.linked} que já existiam` : ''}`;
+    case 'apps.action':
+      return `${APP_OPS[data.op] ?? data.op}${data.op === 'sale.manual' && data.name ? ` de ${data.name}` : ''} no DumTech Hub`;
   }
   const [entity, verb] = action.split('.');
   const noun = ENTITIES[entity];
@@ -159,6 +167,17 @@ export function describeAudit({ action, data = {} }) {
   if (noun && verb === 'deleted') return `excluiu ${noun} “${data.name}”`;
   return action;
 }
+
+/** O que cada ação do Master no Hub fez (apps.action). */
+const APP_OPS = /** @type {Record<string, string>} */ ({
+  'sub.confirm': 'confirmou um pedido de assinatura', 'sub.discard': 'descartou um pedido de assinatura', 'sub.paid': 'marcou uma mensalidade como em dia',
+  'sub.failed': 'marcou que uma cobrança falhou', 'sub.extend': 'deu mais dias de teste', 'sub.reopen': 'reabriu uma assinatura', 'sub.cancel': 'encerrou uma assinatura',
+  'sub.activate': 'ativou uma assinatura', 'sub.value': 'mudou o valor de uma mensalidade', 'license.status': 'mudou a situação de uma licença',
+  'license.computers': 'mudou o limite de computadores', 'license.addModules': 'liberou módulos', 'license.removeModule': 'tirou um módulo', 'license.sendKey': 'reenviou uma chave',
+  'sale.manual': 'registrou a venda', 'order.approve': 'liberou a chave de um pedido da loja', 'client.note': 'escreveu uma anotação', 'client.followup': 'combinou um retorno',
+  'price.lifetime': 'mudou o preço vitalício de um módulo', 'price.monthly': 'mudou a mensalidade de um módulo', 'price.base': 'mudou a base ou o adicional da mensalidade',
+  'plan.update': 'mudou um plano',
+});
 
 /** Grupos para o filtro da auditoria (prefixo da ação). */
 export const AUDIT_GROUPS = [
@@ -174,6 +193,7 @@ export const AUDIT_GROUPS = [
   { id: 'asset', label: 'Serviços' },
   { id: 'automation', label: 'Automações' },
   { id: 'mobile', label: 'App no celular' },
+  { id: 'apps', label: 'Produtos' },
   { id: 'secret', label: 'Cofre (segredos)' },
   { id: 'vault', label: 'Cofre (configuração)' },
   { id: 'document', label: 'Documentos' },

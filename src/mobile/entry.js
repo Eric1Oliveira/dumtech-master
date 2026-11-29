@@ -3,7 +3,8 @@
 import { html, setHtml, trusted } from '../shared/utils/dom.js';
 import { icon } from '../shared/components/icons.js';
 import { api, ApiError } from './api.js';
-import { saveDevice, setSession, suggestedName, bioAvailable, createCredential, signChallenge } from './device.js';
+import { saveDevice, suggestedName, bioAvailable, createCredential, signChallenge } from './device.js';
+import { begin } from './session.js';
 
 /** A marca do DUM (a mesma do favicon). */
 const MARK = trusted('<svg class="m-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#15181C"/><path d="M9 9h6.2c4.3 0 7.3 2.8 7.3 7s-3 7-7.3 7H9z" fill="none" stroke="#5CC2A0" stroke-width="2.6"/><rect x="13" y="14.6" width="5" height="2.8" rx="1" fill="#5CC2A0"/></svg>');
@@ -79,8 +80,7 @@ export async function pairScreen(root, code, done) {
       const r = await api('pair', { code, name: label, pin, credential });
       const device = { id: r.device, secret: r.secret, name: r.name, org: r.org, user: r.user, bio: Boolean(r.bio), credential: credential?.id ?? null };
       saveDevice(device);
-      const u = await api('unlock', { device: device.id, secret: device.secret, pin });
-      setSession(u.session);
+      await begin(await api('unlock', { device: device.id, secret: device.secret, pin }));
       done();
     } catch (e) {
       fail(message(e));
@@ -137,8 +137,7 @@ export function lockScreen(root, device, on) {
     show('');
     draw();
     try {
-      const r = await attempt();
-      setSession(r.session);
+      await begin(await attempt());
       on.unlocked();
     } catch (e) {
       if (e instanceof ApiError && e.code === 'revoked') return on.revoked();

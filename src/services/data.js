@@ -59,6 +59,8 @@ import { supabaseBackend } from './supabase.js';
  * Celulares ligados (o proprietário vê os de todos; cada um vê os próprios).
  * @typedef {{ limit: number, active: number, owner: boolean,
  *   devices: { id: string, name: string, mine: boolean, person: string, bio: boolean, push: boolean, createdAt: string, lastSeenAt: string | null }[] }} MobileDevices
+ * @typedef {{ manage: boolean, links: { kind: string, status: 'connected' | 'expired', accountEmail: string, connectedAt: string,
+ *   connectedBy: string | null, syncedAt: string | null, syncError: string | null }[] }} AppLinks
  */
 
 /**
@@ -298,6 +300,8 @@ import { supabaseBackend } from './supabase.js';
  *   signIn: (input: SignInInput) => Promise<{ user: User | null }>,
  *   signUp: (input: SignInInput) => Promise<{ user: User | null, needsConfirmation?: boolean }>,
  *   signOut: () => Promise<void>,
+ *   adoptSession: (tokens: { access_token: string, refresh_token: string }) => Promise<void>,
+ *   dropSession: () => Promise<void>,
  *   requestPasswordReset: (email: string) => Promise<void>,
  *   updatePassword: (password: string) => Promise<void>,
  *   updateName: (name: string) => Promise<void>,
@@ -408,6 +412,15 @@ import { supabaseBackend } from './supabase.js';
  *   revoke: (orgId: string, id: string) => Promise<void>,
  *   setLimit: (orgId: string, max: number) => Promise<void>,
  * }} mobile        app no celular: QR de uso único, aparelhos ligados e o limite (só o proprietário muda)
+ * @property {{
+ *   list: (orgId: string) => Promise<AppLinks>,
+ *   connect: (orgId: string, kind: string, login: { url: string, anon: string, email: string, password: string, code: string }) => Promise<{ connected: boolean, email: string, first: any }>,
+ *   disconnect: (orgId: string, kind: string) => Promise<void>,
+ *   snapshot: (orgId: string, kind: string) => Promise<any>,
+ *   detail: (orgId: string, kind: string, clientId: string) => Promise<any>,
+ *   act: (orgId: string, kind: string, op: string, args: Record<string, unknown>) => Promise<any>,
+ *   refOf: (orgId: string, customerId: string) => Promise<{ source: string, externalId: string }[]>,
+ * }} apps          Produtos DumTech (Edge Function apps; erro com code 'expired' | 'not_connected' | 'retry')
  * @property {OrgTable<Doc, DocumentInput>} documents   legado (virou páginas do Caderno)
  * @property {{
  *   list: (orgId: string) => Promise<PageMeta[]>,

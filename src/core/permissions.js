@@ -44,10 +44,12 @@ export const PERMISSIONS = [
   { key: 'finance.view', description: 'Ver os números financeiros (FinanceSolux)' },
   { key: 'finance.manage', description: 'Lançar receitas e despesas no FinanceSolux' },
   { key: 'system.view', description: 'Ver Ajustes › Sistema (servidor e cópias de segurança)' },
+  { key: 'apps.view', description: 'Ver os produtos da DumTech (clientes, uso e vendas)' },
+  { key: 'apps.manage', description: 'Mexer nos produtos da DumTech (preços, licenças, assinaturas e vendas)' },
 ];
 
-/** Só o proprietário: Papéis, Atividade (pode liberar a outros cargos), Integrações e Sistema. */
-export const OWNER_ONLY = ['roles.view', 'audit.view', 'integrations.view', 'integrations.manage', 'system.view'];
+/** Só o proprietário: Papéis, Atividade (pode liberar a outros cargos), Integrações, Sistema e mexer nos produtos (a sessão do produto é dele). */
+export const OWNER_ONLY = ['roles.view', 'audit.view', 'integrations.view', 'integrations.manage', 'system.view', 'apps.manage'];
 /** O que o proprietário pode liberar para outros cargos na própria organização. */
 export const GRANTABLE = ['audit.view'];
 
@@ -63,7 +65,7 @@ export const ROLE_PERMISSIONS = {
     'customers.view', 'customers.manage', 'products.view', 'products.manage',
     'proposals.view', 'proposals.manage', 'projects.view', 'projects.manage',
     'infra.view', 'infra.manage', 'automations.view', 'vault.view', 'workspace.view', 'workspace.manage',
-    'analytics.view', 'finance.view',
+    'analytics.view', 'finance.view', 'apps.view',
   ],
   member: [
     'dashboard.view', 'members.view', 'customers.view', 'customers.manage',

@@ -37,8 +37,15 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+/** Código do app (JS e CSS) sempre conferido com o servidor (resposta 304 é barata): o GitHub Pages deixa
+ * 10 min em cache e o app aberto seguia na versão velha depois de publicar. @param {Request} req */
+const isCode = (req) => req.method === 'GET' && (req.destination === 'script' || req.destination === 'style')
+  && new URL(req.url).origin === self.location.origin;
+
 self.addEventListener('fetch', (event) => {
-  if (LOCAL || event.request.mode !== 'navigate') return;
+  if (LOCAL) return;
+  if (isCode(event.request)) return event.respondWith(fetch(event.request, { cache: 'no-cache' }));
+  if (event.request.mode !== 'navigate') return;
   event.respondWith(
     fetch(event.request).catch(async () => (await caches.match(OFFLINE)) ?? Response.error()),
   );

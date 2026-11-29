@@ -40,7 +40,7 @@ export async function render(ctx) {
 }
 
 /** @param {import('../index.js').ModuleContext} ctx */
-async function renderList({ root, signal }) {
+async function renderList({ root, signal, route }) {
   const { org } = getState();
   const manage = canDo('customers.manage');
   /** @type {Row[]} */
@@ -242,4 +242,9 @@ async function renderList({ root, signal }) {
   );
 
   await load();
+  // #/customers?novo=1 (atalho da Central do celular): abre o cadastro direto.
+  if (manage && route.params.get('novo') === '1') {
+    history.replaceState(null, '', '#/customers');
+    /** @type {HTMLElement | null} */ ($('[data-action="new"]', root))?.click();
+  }
 }

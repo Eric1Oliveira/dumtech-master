@@ -6,7 +6,7 @@ const DEVICE_KEY = 'dum.mobile.device';
 const SESSION_KEY = 'dum.mobile.session';
 const PUSH_KEY = 'dum.mobile.push';
 
-/** @typedef {{ id: string, secret: string, name: string, org: string, user: string, bio: boolean, credential: string | null }} Device */
+/** @typedef {{ id: string, secret: string, name: string, org: string, user: string, bio: boolean, credential: string | null, pinLength?: number }} Device */
 
 /** @param {ArrayBuffer | Uint8Array} bytes */
 export function b64u(bytes) {
@@ -88,13 +88,14 @@ export async function createCredential(/** @type {string} */ label) {
 /** Pede a digital e devolve a assinatura do desafio do servidor. */
 export async function signChallenge(/** @type {string} */ challenge, /** @type {string} */ credentialId) {
   const a = /** @type {any} */ (await navigator.credentials.get({
-    publicKey: {
+    publicKey: /** @type {any} */ ({
       challenge: fromB64u(challenge),
       allowCredentials: [{ type: 'public-key', id: fromB64u(credentialId), transports: ['internal'] }],
       userVerification: 'required',
       rpId: location.hostname,
       timeout: 60000,
-    },
+      hints: ['client-device'], // a digital deste celular: o Android não oferece chave de outro aparelho
+    }),
   }));
   return {
     authenticatorData: b64u(a.response.authenticatorData),

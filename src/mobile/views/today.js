@@ -6,7 +6,7 @@ import { formatMoney, formatDate } from '../../shared/utils/format.js';
 import { dayLabel, greeting } from '../../core/today.js';
 import { whatsappLink } from '../../core/customers.js';
 import { billingMessage, monthKey } from '../../core/billing.js';
-import { data } from '../../services/data.js';
+import { editData } from '../session.js';
 import { icon } from '../../shared/components/icons.js';
 import { verdict, phoneRoute } from '../model.js';
 import { empty, section, list, row, monitorPill } from '../ui.js';
@@ -85,12 +85,12 @@ export default {
         const month = monthKey(m.todayKey);
         if (!(await ctx.confirm('Recebi o pagamento?', `${bill.customerName} · ${bill.productName}: ${bill.amountLabel}, mensalidade de ${month.slice(5)}/${month.slice(0, 4)}.`, 'Recebi'))) return;
         b.disabled = true;
-        await ctx.edit(() => data.payments.save(m.org.id, /** @type {any} */ ({ subscriptionId: bill.subId, month, amount: bill.sub.monthlyAmount, paidOn: m.todayKey, note: 'Registrado pelo celular' })), 'Pagamento registrado.');
+        await ctx.edit(async () => (await editData()).payments.save(m.org.id, /** @type {any} */ ({ subscriptionId: bill.subId, month, amount: bill.sub.monthlyAmount, paidOn: m.todayKey, note: 'Registrado pelo celular' })), 'Pagamento registrado.');
       } else {
         const task = m.tasks.find((x) => x.id === b.dataset.id);
         if (!task) return;
         b.disabled = true;
-        await ctx.edit(() => data.tasks.save(m.org.id, /** @type {any} */ ({ ...task, status: 'done' }), task.id), 'Tarefa feita.');
+        await ctx.edit(async () => (await editData()).tasks.save(m.org.id, /** @type {any} */ ({ ...task, status: 'done' }), task.id), 'Tarefa feita.');
       }
     });
   },

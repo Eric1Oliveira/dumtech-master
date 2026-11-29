@@ -78,9 +78,9 @@ export async function pairScreen(root, code, done) {
         }
       }
       const r = await api('pair', { code, name: label, pin, credential });
-      const device = { id: r.device, secret: r.secret, name: r.name, org: r.org, user: r.user, bio: Boolean(r.bio), credential: credential?.id ?? null };
+      const device = { id: r.device, secret: r.secret, name: r.name, org: r.org, user: r.user, bio: Boolean(r.bio), credential: credential?.id ?? null, pinLength: pin.length };
       saveDevice(device);
-      await begin(await api('unlock', { device: device.id, secret: device.secret, pin }));
+      begin(await api('unlock', { device: device.id, secret: device.secret, pin }));
       done();
     } catch (e) {
       fail(message(e));
@@ -91,92 +91,155 @@ export async function pairScreen(root, code, done) {
 }
 
 /**
- * Bloqueio: digital (pedida sozinha ao abrir) ou PIN no teclado do app.
+ * Bloqueio: digital (pedida sozinha assim que a tela abre) ou PIN no teclado do app. O número vale no toque
+ * (não espera soltar o dedo) e o teclado nunca trava enquanto a digital está pendente. Com o tamanho do PIN
+ * conhecido (gravado no primeiro acerto), entra sozinho ao digitar o último número.
  * @param {HTMLElement} root
  * @param {import('./device.js').Device} device
- * @param {{ unlocked: () => void, revoked: () => void }} on
+ * @param {{ unlocked: (snapshot: any) => void, revoked: () => void }} on
  */
 export function lockScreen(root, device, on) {
+  const bio = Boolean(device.bio && device.credential);
+  const size = Number(device.pinLength) >= 4 && Number(device.pinLength) <= 6 ? Number(device.pinLength) : 0;
   setHtml(root, html`<main class="m-entry m-lock">
     ${MARK}
     <p class="m-entry__org">${device.org}</p>
     <h1 class="m-entry__title">DUM Celular</h1>
-    ${device.bio && device.credential
+    ${bio
       ? html`<button type="button" class="m-btn m-btn--primary m-btn--block" data-bio>${icon('shield')}<span>Entrar com a digital</span></button>
           <p class="m-lock__or">ou digite o PIN</p>`
       : html`<p class="m-entry__text">Digite o PIN deste celular</p>`}
-    <div class="m-pin" data-dots aria-label="PIN digitado"></div>
+    <div class="m-pin" data-dots aria-live="polite" aria-label="PIN digitado"></div>
     <p class="m-error" role="alert" hidden></p>
     <div class="m-keypad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'].map((k) =>
       k === '' ? html`<span></span>`
       : k === 'del' ? html`<button type="button" class="m-key m-key--quiet" data-key="del" aria-label="Apagar">${icon('arrowLeft')}</button>`
       : html`<button type="button" class="m-key" data-key="${k}">${k}</button>`)}</div>
-    <button type="button" class="m-btn m-btn--block" data-enter disabled>Entrar</button>
+    ${size ? '' : html`<button type="button" class="m-btn m-btn--block" data-enter disabled>Entrar</button>`}
   </main>`);
   const dots = /** @type {HTMLElement} */ (root.querySelector('[data-dots]'));
   const error = /** @type {HTMLElement} */ (root.querySelector('.m-error'));
-  const enter = /** @type {HTMLButtonElement} */ (root.querySelector('[data-enter]'));
+  const enter = /** @type {HTMLButtonElement | null} */ (root.querySelector('[data-enter]'));
   let pin = '';
-  let busy = false;
+  let checking = false; // um desbloqueio indo ao servidor (PIN ou digital)
+  let bioOpen = false;
+  let done = false;
+
   const draw = () => {
-    dots.replaceChildren(...Array.from({ length: Math.max(4, pin.length) }, (_, i) => {
+    dots.replaceChildren(...Array.from({ length: Math.max(size || 4, pin.length) }, (_, i) => {
       const d = document.createElement('span');
       d.className = i < pin.length ? 'is-on' : '';
       return d;
     }));
-    enter.disabled = busy || pin.length < 4;
+    dots.classList.toggle('is-checking', checking);
+    if (enter) enter.disabled = checking || pin.length < 4;
   };
   const show = (/** @type {string} */ text) => {
     error.textContent = text;
     error.hidden = !text;
   };
-  /** @param {() => Promise<any>} attempt @param {boolean} [silent] tentativa automática: falhou, fica quieta */
-  const run = async (attempt, silent = false) => {
-    if (busy) return;
-    busy = true;
+  const wrong = () => {
+    dots.classList.remove('is-wrong');
+    void dots.offsetWidth; // reinicia o tremor
+    dots.classList.add('is-wrong');
+    navigator.vibrate?.(70);
+  };
+  /** O servidor aceitou: a resposta já traz as telas (uma ida só). @param {any} r */
+  const finish = (r) => {
+    done = true;
+    begin(r);
+    on.unlocked(r.snapshot ?? null);
+  };
+  const fail = (/** @type {unknown} */ e) => {
+    if (e instanceof ApiError && e.code === 'revoked') {
+      done = true;
+      on.revoked();
+      return true;
+    }
+    return false;
+  };
+
+  const viaPin = async () => {
+    if (checking || done || pin.length < 4) return;
+    const typed = pin;
+    checking = true;
     show('');
     draw();
     try {
-      await begin(await attempt());
-      on.unlocked();
+      const r = await api('unlock', { device: device.id, secret: device.secret, pin: typed });
+      if (device.pinLength !== typed.length) saveDevice({ ...device, pinLength: typed.length });
+      finish(r);
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'revoked') return on.revoked();
-      const cancelled = e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError');
-      if (!(silent && cancelled)) show(cancelled ? 'A digital foi cancelada. Toque de novo ou digite o PIN.' : message(e));
+      if (fail(e)) return;
+      show(message(e));
       pin = '';
+      wrong();
     } finally {
-      busy = false;
-      draw();
+      checking = false;
+      if (!done) draw();
     }
   };
-  const viaPin = () => run(() => api('unlock', { device: device.id, secret: device.secret, pin }));
-  const viaBio = (auto = false) => run(async () => {
-    const c = await api('challenge', { device: device.id, secret: device.secret });
-    if (!c.bio) throw new Error('A digital não está cadastrada neste celular. Use o PIN.');
-    const assertion = await signChallenge(c.challenge, c.credential);
-    return api('unlock', { device: device.id, secret: device.secret, assertion });
-  }, auto);
+
+  // O desafio da digital sai junto com a tela (sem esperar toque); a resposta já desbloqueia e traz as telas.
+  const viaBio = async (silent = false) => {
+    if (bioOpen || done) return;
+    bioOpen = true;
+    if (!silent) show('');
+    try {
+      const c = await api('challenge', { device: device.id, secret: device.secret });
+      if (!c.bio) throw new Error('A digital não está cadastrada neste celular. Use o PIN.');
+      const assertion = await signChallenge(c.challenge, c.credential);
+      if (checking || done) return; // o PIN chegou antes
+      checking = true;
+      draw();
+      finish(await api('unlock', { device: device.id, secret: device.secret, assertion }));
+    } catch (e) {
+      if (fail(e)) return;
+      const cancelled = e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError');
+      if (!(silent && cancelled)) show(cancelled ? 'A digital foi cancelada. Toque de novo ou digite o PIN.' : message(e));
+    } finally {
+      bioOpen = false;
+      if (!done) {
+        checking = false;
+        draw();
+      }
+    }
+  };
+
   const press = (/** @type {string} */ key) => {
-    if (busy) return;
+    if (checking || done) return;
     if (key === 'del') pin = pin.slice(0, -1);
     else if (pin.length < 6) pin += key;
     show('');
     draw();
+    if (size && pin.length === size) viaPin();
   };
+
+  // O número vale no toque (pointerdown); o "click" que vem depois é ignorado. Teclado e leitor de tela usam o click.
+  let lastTouch = { el: /** @type {Element | null} */ (null), at: 0 };
+  root.addEventListener('pointerdown', (event) => {
+    const el = /** @type {HTMLElement} */ (event.target).closest('[data-key]');
+    if (!el) return;
+    event.preventDefault();
+    lastTouch = { el, at: performance.now() };
+    press(/** @type {HTMLElement} */ (el).dataset.key ?? '');
+  });
   root.addEventListener('click', (event) => {
     const el = /** @type {HTMLElement} */ (event.target).closest('button');
     if (!el) return;
-    if (el.dataset.key) press(el.dataset.key);
-    else if (el.hasAttribute('data-enter')) viaPin();
+    if (el.dataset.key) {
+      if (lastTouch.el === el && performance.now() - lastTouch.at < 800) return;
+      press(el.dataset.key);
+    } else if (el.hasAttribute('data-enter')) viaPin();
     else if (el.hasAttribute('data-bio')) viaBio();
   });
   const onKey = (/** @type {KeyboardEvent} */ event) => {
     if (!root.querySelector('.m-lock')) return document.removeEventListener('keydown', onKey);
     if (/^\d$/.test(event.key)) press(event.key);
     else if (event.key === 'Backspace') press('del');
-    else if (event.key === 'Enter' && pin.length >= 4) viaPin();
+    else if (event.key === 'Enter') viaPin();
   };
   document.addEventListener('keydown', onKey);
   draw();
-  if (device.bio && device.credential && document.visibilityState === 'visible') viaBio(true);
+  if (bio && document.visibilityState === 'visible') viaBio(true);
 }

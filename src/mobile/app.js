@@ -16,7 +16,8 @@ import {
 } from './device.js';
 import { buildModel, health, phoneRoute } from './model.js';
 import { welcomeScreen, pairScreen, lockScreen } from './entry.js';
-import { end, rememberOrg, ensureEdit } from './session.js';
+import { openCentral, barTabs } from './central.js';
+import { end, rememberOrg, ensureEdit, warmEdit } from './session.js';
 import today from './views/today.js';
 import live from './views/live.js';
 import money from './views/money.js';
@@ -33,15 +34,6 @@ const REFRESH_EVERY = 60e3;
 /** @type {Record<string, any>} */
 const VIEWS = { hoje: today, 'no-ar': live, dinheiro: money, projetos: projects, propostas: proposals, clientes: customers, produtos: hub, avisos: inbox, ajustes: settings, pronto: ready, completo: full };
 
-/** @type {{ id: string, label: string, icon: import('../shared/components/icons.js').IconName, can: (m: import('./model.js').Model) => boolean }[]} */
-const TABS = [
-  { id: 'hoje', label: 'Hoje', icon: 'home', can: (m) => m.can('dashboard.view') },
-  { id: 'no-ar', label: 'No ar', icon: 'globe', can: (m) => m.can('infra.view') || m.can('products.view') },
-  { id: 'dinheiro', label: 'Dinheiro', icon: 'wallet', can: (m) => Boolean(m.money) },
-  { id: 'projetos', label: 'Projetos', icon: 'package', can: (m) => m.can('products.view') },
-  { id: 'clientes', label: 'Clientes', icon: 'users', can: (m) => m.can('customers.view') },
-  { id: 'produtos', label: 'Hub', icon: 'layers', can: (m) => m.can('apps.view') },
-];
 const TAB_OF = /** @type {Record<string, string>} */ ({ propostas: 'projetos' });
 
 const root = /** @type {HTMLElement} */ (document.getElementById('app'));
@@ -182,12 +174,17 @@ async function lockNow() {
   start();
 }
 
+/** O retrato vira as telas (vem do desbloqueio ou da atualização). @param {any} raw */
+function adopt(raw) {
+  model = buildModel(raw);
+  rememberOrg(model.org.id);
+  loadedAt = Date.now();
+  syncPush();
+}
+
 async function load() {
   try {
-    model = buildModel(await api('snapshot', { session: getSession() }));
-    rememberOrg(model.org.id);
-    loadedAt = Date.now();
-    syncPush();
+    adopt(await api('snapshot', { session: getSession() }));
     return true;
   } catch (e) {
     const code = /** @type {any} */ (e).code;
@@ -244,6 +241,8 @@ function drawApp(keepScroll = false) {
   const back = view.back?.(m, route) ?? null;
   const unread = m.notifications.filter((n) => !n.readAt).length;
   const tab = TAB_OF[route.path] ?? route.path;
+  const tabs = barTabs(m);
+  const tabLink = (/** @type {any} */ t) => html`<a class="m-tab ${t.id === tab ? 'is-active' : ''}" href="#/${t.id}" ${t.id === tab ? html`aria-current="page"` : ''}>${icon(t.icon)}<span>${t.short ?? t.label}</span></a>`;
   const y = window.scrollY;
   setHtml(root, html`<div class="m-app ${view.full ? 'is-full' : ''}" data-health="${health(m)}">
     <header class="m-bar">
@@ -256,11 +255,15 @@ function drawApp(keepScroll = false) {
     <main class="m-main">${view.render(m, route, ctx)}
       ${view.full ? '' : html`<a class="m-fullink" href="#/completo/${siteRoute(route.path, route.id)}">${icon('panel')}<span>Fazer mais no sistema completo</span></a>
       <p class="m-updated">Atualizado ${formatRelative(m.generatedAt)}</p>`}</main>
-    <nav class="m-tabs" aria-label="Telas">${TABS.filter((t) => t.can(m)).map((t) => html`<a class="m-tab ${t.id === tab ? 'is-active' : ''}" href="#/${t.id}" ${t.id === tab ? html`aria-current="page"` : ''}>${icon(t.icon)}<span>${t.label}</span></a>`)}</nav>
+    <nav class="m-tabs" aria-label="Telas">${tabs.slice(0, 2).map(tabLink)}
+      <button type="button" class="m-tabs__central ${tabs.some((t) => t.id === tab) ? '' : 'is-active'}" data-central aria-haspopup="dialog" aria-label="Abrir a central: tudo do DUM">
+        <span class="m-tabs__orb" aria-hidden="true">${icon('grid')}</span><span>Central</span></button>
+      ${tabs.slice(2).map(tabLink)}</nav>
   </div>`);
   for (const el of $$('[data-w]', root)) el.style.setProperty('--w', `${Math.max(0, Math.min(100, Number(el.dataset.w) || 0))}%`);
   const main = /** @type {HTMLElement} */ ($('.m-main', root));
   view.mount?.(main, m, ctx);
+  $('[data-central]', root)?.addEventListener('click', () => openCentral(m, ctx));
   $('[data-refresh]', root)?.addEventListener('click', async (event) => {
     const button = /** @type {HTMLButtonElement} */ (event.currentTarget);
     button.classList.add('is-spinning');
@@ -288,11 +291,17 @@ async function start() {
   if (!device) return welcomeScreen(root, 'new');
   if (!getSession()) {
     model = null;
-    return lockScreen(root, device, { unlocked: () => start(), revoked: () => (forgetDevice(), welcomeScreen(root, 'revoked')) });
+    return lockScreen(root, device, {
+      unlocked: (snapshot) => {
+        if (snapshot) adopt(snapshot);
+        start();
+      },
+      revoked: () => (forgetDevice(), welcomeScreen(root, 'revoked')) });
   }
   if (!model && !(await load())) return;
   drawApp();
   schedule();
+  warmEdit(); // a edição fica pronta em segundo plano
 }
 
 // Liga tudo ---------------------------------------------------------------------------------------

@@ -16,7 +16,7 @@ export const BILLING_STATUS = /** @type {const} */ ([
 /**
  * @typedef {Object} SubscriptionTerms
  * @property {number | null} monthlyAmount
- * @property {number | null} billingDay   1–28 (todo mês tem)
+ * @property {number | null} billingDay   1–31 (no mês mais curto, vence no último dia)
  */
 
 /** @param {Record<string, any>} input @returns {SubscriptionTerms} */
@@ -26,7 +26,7 @@ export function normalizeTerms(input) {
   let billingDay = null;
   if (raw) {
     billingDay = Number(raw);
-    if (!Number.isInteger(billingDay) || billingDay < 1 || billingDay > 28) throw new Error('Dia de vencimento: de 1 a 28 (todo mês tem).');
+    if (!Number.isInteger(billingDay) || billingDay < 1 || billingDay > 31) throw new Error('Dia de vencimento: de 1 a 31.');
   }
   return { monthlyAmount, billingDay };
 }
@@ -55,8 +55,11 @@ export function normalizePayment(input) {
 /** "2026-11-18" → "2026-11" */
 export const monthKey = (/** @type {string} */ dateKey = today()) => dateKey.slice(0, 7);
 
-/** Vencimento do mês: "2026-11" + 10 → "2026-11-10". */
-export const dueDate = (/** @type {string} */ month, /** @type {number} */ day) => `${month}-${String(day).padStart(2, '0')}`;
+/** Último dia do mês: "2027-02" → 28. */
+export const lastDayOf = (/** @type {string} */ month) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
+
+/** Vencimento do mês: "2026-11" + 10 → "2026-11-10". Mês sem o dia (30 em fevereiro) → último dia. Igual a due_in_month no banco. */
+export const dueDate = (/** @type {string} */ month, /** @type {number} */ day) => `${month}-${String(Math.min(day, lastDayOf(month))).padStart(2, '0')}`;
 
 /**
  * Situação de uma assinatura num mês.

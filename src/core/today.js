@@ -43,7 +43,7 @@ export const greeting = (hour = new Date().getHours()) => (hour < 5 ? 'Boa noite
  * ou de hoje → propostas esperando resposta.
  * @param {{
  *   monitors?: { id: string, productId: string | null, label: string, enabled: boolean, state: string, lastCode: number | null, projectName?: string }[],
- *   billings?: { subId: string, customerId: string, customerName: string, productName: string, amountLabel: string, due: string, state: string, phone: string | null }[],
+ *   billings?: { subId: string, customerId: string, customerName: string, productName: string, amountLabel: string, due: string, day?: number, state: string, phone: string | null }[],
  *   setups?: { productId: string, name: string, customerName: string, amountLabel: string }[],
  *   adjustments?: { subId: string, customerName: string, productName: string, date: string, label: string }[],
  *   assets?: { id: string, name: string, status: string, renewsAt: string | null, kindLabel?: string }[],
@@ -66,8 +66,9 @@ export function todayList({ monitors = [], billings = [], setups = [], adjustmen
   }
   for (const b of billings) {
     const days = daysUntil(b.due, todayKey) ?? 0;
-    if (b.state === 'late') items.push({ kind: 'billing', rank: 1, tone: 'error', title: `Cobrar ${b.customerName}`, context: `${b.productName} · ${b.amountLabel} · venceu`, date: b.due, href: `#/customers/${b.customerId}`, id: b.subId, phone: b.phone });
-    else if (b.state === 'open' && days <= 3) items.push({ kind: 'billing', rank: 2, tone: 'warn', title: `Cobrar ${b.customerName}`, context: `${b.productName} · ${b.amountLabel}`, date: b.due, href: `#/customers/${b.customerId}`, id: b.subId, phone: b.phone });
+    const moved = b.day && Number(b.due.slice(8)) !== b.day ? ` · este mês não tem dia ${b.day}` : '';
+    if (b.state === 'late') items.push({ kind: 'billing', rank: 1, tone: 'error', title: `Cobrar ${b.customerName}`, context: `${b.productName} · ${b.amountLabel} · venceu${moved}`, date: b.due, href: `#/customers/${b.customerId}`, id: b.subId, phone: b.phone });
+    else if (b.state === 'open' && days <= 3) items.push({ kind: 'billing', rank: 2, tone: 'warn', title: `Cobrar ${b.customerName}`, context: `${b.productName} · ${b.amountLabel}${moved}`, date: b.due, href: `#/customers/${b.customerId}`, id: b.subId, phone: b.phone });
   }
   for (const s of setups) items.push({ kind: 'setup', rank: 3, tone: 'info', title: `Receber implantação de ${s.customerName || s.name}`, context: `${s.name} · ${s.amountLabel}`, date: null, href: `#/projects/${s.productId}`, id: s.productId });
   for (const a of assets) {

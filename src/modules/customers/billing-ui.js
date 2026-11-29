@@ -47,7 +47,7 @@ export async function undoPayment(orgId, payment, sub) {
   return ok;
 }
 
-const dayField = { name: 'billingDay', label: 'Dia de vencimento', maxlength: 2, placeholder: '1 a 28', hint: 'Até 28, para existir em todo mês.' };
+const dayField = { name: 'billingDay', label: 'Dia de vencimento', maxlength: 2, placeholder: '1 a 31', hint: 'No mês que não tem esse dia (ex.: 30 em fevereiro), vence no último dia e o sistema avisa no dia 1º.' };
 
 /** Valor e vencimento de uma assinatura (e cancelar/reativar). @param {string} orgId @param {Subscription} sub */
 export const editSubscription = (orgId, sub) =>

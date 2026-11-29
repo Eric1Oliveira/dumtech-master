@@ -32,6 +32,7 @@ export function todayBoard({ products, subs, payments, customers, contacts, moni
         productName: s.productName,
         amountLabel: formatMoney(s.monthlyAmount ?? 0),
         due: dueDate(month, /** @type {number} */ (s.billingDay)),
+        day: /** @type {number} */ (s.billingDay),
         state: billingStatus(s, payments, month, todayKey),
         phone: phoneOf(s.customerId),
       }))

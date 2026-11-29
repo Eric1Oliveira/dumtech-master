@@ -210,7 +210,7 @@ import { supabaseBackend } from './supabase.js';
  * @property {'pending' | 'active' | 'cancelled'} status   pending = combinada, ainda não cobra
  * @property {string} since
  * @property {number | null} monthlyAmount   valor da mensalidade deste cliente
- * @property {number | null} billingDay      dia de vencimento (1–28)
+ * @property {number | null} billingDay      dia de vencimento (1–31; no mês mais curto, o último dia)
  * @property {string | null} adjustedOn      último reajuste (o próximo é 1 ano depois dele ou do início)
  */
 

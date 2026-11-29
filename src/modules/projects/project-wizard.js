@@ -123,7 +123,7 @@ export async function renderProjectWizard({ root, route, signal }) {
   const valueFields = [
     { name: 'setup', label: 'Implantação (R$)', type: 'money', hint: 'Valor único' },
     { name: 'monthly', label: 'Mensalidade (R$)', type: 'money' },
-    { name: 'billingDay', label: 'Dia de vencimento', maxlength: 2, placeholder: '1 a 28' },
+    { name: 'billingDay', label: 'Dia de vencimento', maxlength: 2, placeholder: '1 a 31' },
   ];
 
   setHtml(

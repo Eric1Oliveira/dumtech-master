@@ -291,7 +291,7 @@ function schedule() {
 /** A barra do status do Android acompanha o fundo do app (claro ou escuro). */
 function syncThemeColor() {
   const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
-  for (const meta of $$('meta[name="theme-color"]')) meta.setAttribute('content', bg || '#0f1419');
+  for (const meta of $$('meta[name="theme-color"]')) meta.setAttribute('content', bg || '#0a1014');
 }
 
 /** @param {boolean} [keepScroll] */

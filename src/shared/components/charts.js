@@ -1,4 +1,5 @@
-// Gráficos do "No ar" em HTML/SVG próprio (a CSP só permite scripts locais; nada de biblioteca).
+// Gráficos em HTML/SVG próprio (a CSP só permite scripts locais; nada de biblioteca): os do "No ar"
+// e, para os painéis, a área com degradê (série mensal) e a rosca (fatia de cada item no total).
 // Faixa de 24 h (estado por bloco, com texto em cada bloco — nunca só cor) e linha do tempo de
 // resposta (uma série; 7/30 dias com faixa até o p95), com cruz e dica ao passar o mouse.
 
@@ -117,4 +118,83 @@ export function drawLineChart(slot, points, { label, time, slowMs }) {
     tip.style.left = `${Math.min(Math.max(left, 70), box.width - 70)}px`;
   });
   hit.addEventListener('pointerleave', hide);
+}
+
+/** Curva suave pelos pontos (Catmull-Rom → Bézier), sem passar do topo nem do chão. @param {[number, number][]} pts @param {number} top @param {number} floor */
+function smoothPath(pts, top, floor) {
+  const clamp = (/** @type {number} */ v) => Math.min(floor, Math.max(top, v));
+  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [p0, p1, p2, p3] = [pts[i - 1] ?? pts[i], pts[i], pts[i + 1], pts[i + 2] ?? pts[i + 1]];
+    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, clamp(p1[1] + (p2[1] - p0[1]) / 6)];
+    const c2 = [p2[0] - (p3[0] - p1[0]) / 6, clamp(p2[1] - (p3[1] - p1[1]) / 6)];
+    d += `C${c1[0].toFixed(1)},${c1[1].toFixed(1)} ${c2[0].toFixed(1)},${c2[1].toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+  }
+  return d;
+}
+
+/**
+ * Área com degradê (uma série, o mais antigo à esquerda). Passar o mouse mostra o valor de cada ponto.
+ * Sem nenhum valor acima de zero, devolve o aviso `empty` (nunca um gráfico inventado).
+ * @param {{ label: string, title: string, value: number }[]} points  label = rótulo curto do eixo; title = nome completo na dica
+ * @param {{ label: string, format: (v: number) => string, empty: string }} options
+ */
+export function areaChart(points, { label, format, empty }) {
+  const max = Math.max(0, ...points.map((p) => p.value));
+  if (points.length < 2 || !max) return html`<p class="chart-empty">${empty}</p>`;
+  const W = 600;
+  const H = 170;
+  const TOP = 10;
+  const x = (/** @type {number} */ i) => (i / (points.length - 1)) * W;
+  const y = (/** @type {number} */ v) => TOP + (1 - v / max) * (H - TOP);
+  const line = smoothPath(points.map((p, i) => [x(i), y(p.value)]), TOP / 2, H);
+  return html`<figure class="area-chart" role="img" aria-label="${label}">
+    <div class="area-chart__plot">
+      <svg class="area-chart__svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="area-chart-fill" x1="0" y1="0" x2="0" y2="${H}" gradientUnits="userSpaceOnUse"><stop offset="0" class="area-chart__fill-top"></stop><stop offset="1" class="area-chart__fill-end"></stop></linearGradient>
+          <linearGradient id="area-chart-line" x1="0" y1="0" x2="${W}" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" class="area-chart__line-a"></stop><stop offset="1" class="area-chart__line-b"></stop></linearGradient>
+        </defs>
+        ${[0.25, 0.5, 0.75].map((f) => html`<line class="area-chart__grid" x1="0" x2="${W}" y1="${TOP + f * (H - TOP)}" y2="${TOP + f * (H - TOP)}"></line>`)}
+        <path class="area-chart__area" d="${line} L${W},${H} L0,${H} Z" fill="url(#area-chart-fill)"></path>
+        <path class="area-chart__line" d="${line}" stroke="url(#area-chart-line)"></path>
+      </svg>
+      <div class="area-chart__cols">${points.map((p) => html`<span class="area-chart__col" data-tip="${p.title}: ${format(p.value)}"></span>`)}</div>
+    </div>
+    <div class="area-chart__axis" aria-hidden="true">${points.map((p) => html`<span>${p.label}</span>`)}</div>
+  </figure>`;
+}
+
+/**
+ * Rosca com legenda: a fatia de cada item no total (até 6 cores; o resto vira "Outros" antes de chegar aqui).
+ * @param {{ name: string, value: number }[]} slices  já em ordem, maior primeiro
+ * @param {{ label: string, center: string, sub: string, format: (v: number) => string, empty: string }} options
+ */
+export function donutChart(slices, { label, center, sub, format, empty }) {
+  const total = slices.reduce((t, s) => t + s.value, 0);
+  if (!total) return html`<p class="chart-empty">${empty}</p>`;
+  const GAP = slices.length > 1 ? 0.8 : 0;
+  let offset = 0;
+  const segs = slices.map((s, i) => {
+    const pct = (s.value / total) * 100;
+    const seg = html`<circle class="donut__seg donut__seg--${i + 1}" cx="21" cy="21" r="15.9155" stroke-dasharray="${Math.max(pct - GAP, 0.4).toFixed(2)} ${(100 - pct + GAP).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}"></circle>`;
+    offset += pct;
+    return seg;
+  });
+  const pctText = (/** @type {number} */ v) => `${Math.round((v / total) * 100)}%`;
+  return html`<div class="donut">
+    <figure class="donut__figure" role="img" aria-label="${label}">
+      <svg class="donut__svg" viewBox="0 0 42 42" aria-hidden="true">
+        <circle class="donut__track" cx="21" cy="21" r="15.9155"></circle>
+        <g transform="rotate(-90 21 21)">${segs}</g>
+      </svg>
+      <figcaption class="donut__center"><strong class="mono">${center}</strong><small>${sub}</small></figcaption>
+    </figure>
+    <ul class="donut-legend">${slices.map((s, i) => html`<li>
+      <span class="donut-legend__dot donut__dot--${i + 1}" aria-hidden="true"></span>
+      <span class="donut-legend__name">${s.name}</span>
+      <span class="donut-legend__value mono">${format(s.value)}</span>
+      <span class="donut-legend__pct">${pctText(s.value)}</span>
+    </li>`)}</ul>
+  </div>`;
 }

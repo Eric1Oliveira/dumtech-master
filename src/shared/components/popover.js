@@ -24,7 +24,12 @@ export function togglePopover(anchor, panel, { align = 'start', onClose } = {}) 
   const width = panel.offsetWidth;
   const left = align === 'end' ? rect.right - width : rect.left;
   panel.style.left = `${Math.max(8, Math.min(left, window.innerWidth - width - 8))}px`;
-  panel.style.top = `${rect.bottom + 6}px`;
+  // Abre para cima quando não cabe embaixo (ex.: menu do usuário no rodapé da sidebar).
+  const height = panel.offsetHeight;
+  const above = rect.top - 6 - height;
+  const up = rect.bottom + 6 + height > window.innerHeight - 8 && above >= 8;
+  panel.classList.toggle('popover--up', up);
+  panel.style.top = `${up ? above : rect.bottom + 6}px`;
   anchor.setAttribute('aria-expanded', 'true');
 
   const controller = new AbortController();

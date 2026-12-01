@@ -12,7 +12,13 @@ export const THEME_LABELS = { light: 'Claro', dark: 'Escuro', system: 'Automáti
 /** @param {ThemePref} pref */
 function apply(pref) {
   const resolved = pref === 'dark' || (pref === 'system' && media.matches) ? 'dark' : 'light';
-  document.documentElement.dataset.theme = resolved;
+  const root = document.documentElement;
+  if (root.dataset.theme !== resolved) {
+    // Troca seca: sem transição, nada fica com cor "no meio do caminho" entre os temas.
+    root.classList.add('is-theming');
+    root.dataset.theme = resolved;
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('is-theming')));
+  }
   events.emit('theme:changed', resolved);
 }
 

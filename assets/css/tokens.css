@@ -1,11 +1,17 @@
 /* DUMTech Master — tokens do design system.
-   Toda cor, fonte, espaço e raio sai daqui. Tema escuro = mesmos nomes, outros valores.
-   Direção (17/11/2026): neutros frios puxados para o azul, um destaque azul-petróleo,
-   verde só para "ok". Leitura confortável: base 15px, IBM Plex Sans com números tabulares;
-   a mono fica para códigos e chaves.
-   Painel de instrumentos (21/11/2026): títulos de página e números em IBM Plex Sans Condensed
-   (mesma família, mais firme); rótulos de número e de coluna em versalete pequeno; um só
-   ritmo vertical (--gap-block) e uma só borda de conteúdo (--panel-x) em todas as caixas. */
+   Toda cor, fonte, espaço, raio, sombra, vidro, camada e transição sai daqui.
+   Tema escuro = mesmos nomes, outros valores.
+
+   DUMTech Soft Glass (01/12/2026; 2ª versão no mesmo dia: cartões de vidro sobre luz azul-petróleo):
+   - Um destaque só, azul-petróleo; neutros frios puxados para o petróleo; verde/âmbar/vermelho só para estado.
+   - Tudo é vidro: cartões translúcidos (--card) com borda clara (--card-line) sobre o campo de luz.
+     Campos, botões e recortes ficam opacos (--surface).
+   - O "chrome" flutua: sidebar, topo, menus, janelas e avisos são vidro (translúcido + desfoque)
+     sobre um campo de luz petróleo bem discreto (--ambient). Tabelas, formulários e painéis de
+     dados ficam em superfície sólida: leitura primeiro.
+   - IBM Plex Sans no texto (números tabulares), Plex Sans Condensed em títulos e números de
+     destaque, Plex Mono em códigos e chaves.
+   - Um só ritmo vertical (--gap-block) e uma só borda de conteúdo (--panel-x) em todas as caixas. */
 
 @font-face { font-family: 'Plex Sans'; src: url('../fonts/ibm-plex-sans-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-display: swap; }
 @font-face { font-family: 'Plex Sans'; src: url('../fonts/ibm-plex-sans-latin-500-normal.woff2') format('woff2'); font-weight: 500; font-display: swap; }
@@ -45,72 +51,164 @@
   /* Forma */
   --r-sm: 6px;
   --r-md: 8px;
-  --r-lg: 12px;
-  --r-xl: 16px;
+  --r-lg: 14px;            /* cartões dentro de cartões */
+  --r-xl: 20px;            /* cartões de vidro da página */
+  --r-pane: 20px;          /* painéis de vidro que flutuam (sidebar, gaveta) */
 
   /* Estrutura */
-  --sidebar-w: 256px;
-  --sidebar-w-collapsed: 68px;
-  --topbar-h: 60px;
+  --sidebar-w: 260px;
+  --sidebar-w-collapsed: 78px;   /* painel de 68px: ícones de 42px */
+  --pane-inset: 10px;      /* distância do painel de vidro até a borda da janela */
+  --topbar-h: 64px;
   --content-max: 1440px;
   --aside-w: 340px;
-  --dur: 140ms;
 
-  /* Cores — claro: porcelana fria */
+  /* Movimento: rápido e discreto */
+  --dur: 140ms;
+  --dur-slow: 220ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Camadas */
+  --z-sticky: 20;
+  --z-scrim: 30;
+  --z-drawer: 40;
+  --z-popover: 50;
+  --z-menu: 60;
+  --z-sheet: 70;
+  --z-toast: 100;
+
+  /* Vidro */
+  --blur: 18px;
+  --blur-strong: 26px;
+
+  /* Cores — claro: porcelana sob luz azul-petróleo */
   color-scheme: light;
-  --bg: #f3f5f7;
-  --bg-sunken: #e9edf1;
-  --sidebar: #edf0f3;
-  --surface: #ffffff;
-  --hover: rgb(20 32 43 / 0.05);
-  --line: #e1e6eb;
-  --line-strong: #cbd3db;
-  --text: #14202b;
-  --text-2: #44515e;
-  --text-3: #66727e;
-  --accent: #11627d;
-  --accent-hover: #0c4f66;
+  --bg: #e8eef4;
+  --bg-sunken: rgb(16 50 80 / 0.055);
+  --sidebar: rgb(255 255 255 / 0.55);
+  --topbar: rgb(255 255 255 / 0.36);
+  --surface: #ffffff;                       /* campos, botões e recortes: sempre opaco */
+  --surface-2: rgb(255 255 255 / 0.55);     /* faixa clara dentro de um cartão */
+  --raised: #ffffff;                        /* item escolhido sobre um trilho afundado (seletores) */
+  --card: rgb(255 255 255 / 0.58);          /* cartão de vidro: toda caixa de conteúdo */
+  --card-strong: rgb(255 255 255 / 0.76);
+  --card-line: rgb(255 255 255 / 0.9);      /* a borda clara do vidro */
+  --hover: rgb(15 52 80 / 0.05);
+  --line: rgb(16 50 72 / 0.1);
+  --line-strong: rgb(16 50 72 / 0.18);
+  --text: #0d1c24;
+  --text-2: #3b4c57;
+  --text-3: #566670;
+  --accent: #0f6177;
+  --accent-hover: #0b4f62;
   --accent-ink: #ffffff;
-  --accent-soft: #e3f0f5;
-  --ok: #1d7a52;
-  --ok-soft: #e4f3eb;
-  --warn: #a35f0b;
-  --warn-soft: #fbf0df;
+  --accent-soft: rgb(15 97 119 / 0.1);
+  --accent-line: rgb(15 97 119 / 0.34);
+  --ring: rgb(15 97 119 / 0.2);
+  --ok: #18794e;
+  --ok-soft: rgb(24 121 78 / 0.1);
+  --warn: #9a5b08;
+  --warn-soft: rgb(196 125 20 / 0.12);
   --danger: #b42318;
-  --danger-soft: #fcebe9;
+  --danger-ink: #ffffff;
+  --danger-soft: rgb(180 35 24 / 0.08);
   --info: #4b56a8;
-  --info-soft: #ecedf8;
-  --shadow-card: 0 1px 2px rgb(20 32 43 / 0.05);
-  --shadow-pop: 0 18px 44px -16px rgb(20 32 43 / 0.3), 0 2px 6px rgb(20 32 43 / 0.06);
-  --backdrop: rgb(15 22 30 / 0.42);
+  --info-soft: rgb(75 86 168 / 0.1);
+
+  /* Gráficos: petróleo claro, azul, menta, lavanda e água — vizinhos sempre bem diferentes; cinza = "Outros" */
+  --chart-1: #1a88a6;
+  --chart-2: #5a7fe0;
+  --chart-3: #3dbd9c;
+  --chart-4: #8f84ea;
+  --chart-5: #62c3df;
+  --chart-6: #a7b6c2;
+  --grad-brand: linear-gradient(135deg, #0f6177 0%, #2a9ec0 100%);
+
+  --glass: rgb(250 252 254 / 0.6);
+  --glass-strong: rgb(251 253 254 / 0.86);
+  --glass-solid: rgb(253 254 255 / 0.95);   /* janelas com formulário: vidro quase opaco */
+  --glass-line: rgb(15 52 66 / 0.09);
+  --glass-hi: inset 0 1px 0 rgb(255 255 255 / 0.85);
+
+  --shadow-card: 0 1px 2px rgb(20 50 80 / 0.04), 0 12px 32px -16px rgb(20 50 80 / 0.18);
+  --shadow-raise: 0 2px 6px rgb(20 50 80 / 0.06), 0 20px 44px -18px rgb(20 50 80 / 0.28);
+  --shadow-glass: var(--glass-hi), 0 1px 2px rgb(20 50 80 / 0.04), 0 16px 40px -20px rgb(20 50 80 / 0.26);
+  --shadow-pop: var(--glass-hi), 0 4px 14px -6px rgb(20 50 80 / 0.1), 0 28px 64px -22px rgb(20 50 80 / 0.36);
+  --backdrop: rgb(10 26 40 / 0.3);
+
+  /* Campo de luz por trás do vidro: azul-petróleo nos cantos, claro no meio */
+  --ambient:
+    radial-gradient(46rem 34rem at 2% -4%, rgb(56 156 198 / 0.42), transparent 62%),
+    radial-gradient(50rem 36rem at 102% 0%, rgb(112 146 232 / 0.34), transparent 62%),
+    radial-gradient(54rem 40rem at 98% 104%, rgb(74 196 182 / 0.28), transparent 62%),
+    radial-gradient(46rem 38rem at -2% 102%, rgb(104 136 224 / 0.26), transparent 60%),
+    linear-gradient(160deg, #eff4f9 0%, #e4ebf3 100%);
+
+  /* Seta dos selects (data: é imagem, liberada pela CSP) */
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23566670' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 
-/* Escuro: grafite frio (não preto puro), contraste baixo nas linhas */
+/* Escuro: noite azul-petróleo (não preto puro), vidro escuro com borda de luz */
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg: #0f1419;
-  --bg-sunken: #0b0f13;
-  --sidebar: #0c1116;
-  --surface: #161c22;
-  --hover: rgb(230 236 242 / 0.06);
-  --line: #222a32;
-  --line-strong: #303a44;
-  --text: #e5eaef;
-  --text-2: #a5b0bb;
-  --text-3: #7a8692;
-  --accent: #5cb1cf;
-  --accent-hover: #7ac3dc;
-  --accent-ink: #052330;
-  --accent-soft: rgb(92 177 207 / 0.14);
-  --ok: #52c28f;
-  --ok-soft: rgb(82 194 143 / 0.13);
+  --bg: #050a0f;
+  --bg-sunken: rgb(0 0 0 / 0.24);
+  --sidebar: rgb(14 24 32 / 0.55);
+  --topbar: rgb(6 12 18 / 0.5);
+  --surface: #0f1820;
+  --surface-2: rgb(255 255 255 / 0.03);
+  --raised: #1c2830;
+  --card: rgb(18 30 40 / 0.52);
+  --card-strong: rgb(24 38 50 / 0.7);
+  --card-line: rgb(200 230 245 / 0.08);
+  --hover: rgb(200 228 238 / 0.06);
+  --line: rgb(190 220 235 / 0.08);
+  --line-strong: rgb(190 220 235 / 0.15);
+  --text: #e3eaee;
+  --text-2: #a0aeb7;
+  --text-3: #76868f;
+  --accent: #4cb0c9;
+  --accent-hover: #6cc2d8;
+  --accent-ink: #03222b;
+  --accent-soft: rgb(76 176 201 / 0.14);
+  --accent-line: rgb(76 176 201 / 0.42);
+  --ring: rgb(76 176 201 / 0.28);
+  --ok: #4fc08c;
+  --ok-soft: rgb(79 192 140 / 0.12);
   --warn: #dfa64e;
   --warn-soft: rgb(223 166 78 / 0.12);
   --danger: #ef6f65;
+  --danger-ink: #2b0703;
   --danger-soft: rgb(239 111 101 / 0.12);
   --info: #9ea6ee;
   --info-soft: rgb(158 166 238 / 0.12);
-  --shadow-card: none;
-  --shadow-pop: 0 18px 44px -14px rgb(0 0 0 / 0.65), 0 0 0 1px var(--line);
-  --backdrop: rgb(0 0 0 / 0.55);
+
+  --chart-1: #4cb0c9;
+  --chart-2: #7f9bf5;
+  --chart-3: #5fdcb8;
+  --chart-4: #ab9df7;
+  --chart-5: #8fe0f2;
+  --chart-6: #5f707c;
+  --grad-brand: linear-gradient(135deg, #2a8fab 0%, #4cc0dc 100%);
+
+  --glass: rgb(14 24 32 / 0.58);
+  --glass-strong: rgb(16 27 36 / 0.86);
+  --glass-solid: rgb(15 25 33 / 0.95);
+  --glass-line: rgb(200 230 245 / 0.08);
+  --glass-hi: inset 0 1px 0 rgb(255 255 255 / 0.05);
+
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.3), 0 16px 36px -20px rgb(0 0 0 / 0.7);
+  --shadow-raise: 0 2px 6px rgb(0 0 0 / 0.35), 0 22px 44px -20px rgb(0 0 0 / 0.8);
+  --shadow-glass: var(--glass-hi), 0 16px 40px -18px rgb(0 0 0 / 0.65);
+  --shadow-pop: var(--glass-hi), 0 0 0 1px rgb(214 236 244 / 0.04), 0 28px 64px -20px rgb(0 0 0 / 0.8);
+  --backdrop: rgb(2 6 10 / 0.58);
+
+  --ambient:
+    radial-gradient(46rem 34rem at 2% -4%, rgb(30 128 165 / 0.36), transparent 62%),
+    radial-gradient(50rem 36rem at 102% 0%, rgb(58 78 190 / 0.26), transparent 62%),
+    radial-gradient(54rem 40rem at 98% 104%, rgb(28 148 138 / 0.22), transparent 62%),
+    radial-gradient(46rem 38rem at -2% 102%, rgb(48 66 170 / 0.18), transparent 60%),
+    linear-gradient(160deg, #07101a 0%, #04080d 100%);
+
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2376868f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }

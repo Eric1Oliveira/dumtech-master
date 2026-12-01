@@ -26,6 +26,9 @@ import { aiWrite, aiRun } from '../../shared/components/ai-write.js';
 import { REWRITE, rewriteMessages, draftMessages, pageMessages, scorePages, askMessages } from '../../core/ai-prompts.js';
 import { textToBlocks } from '../../core/blocks.js';
 import { PAGE_ICONS, ICON_COLORS, COLOR_LABEL, PROJECT_STATUS, DOC_TYPES, normalizeProps, pageIconName, progressOf } from '../../core/notebook.js';
+import { renderGoals, renderGoal, isGoal, newGoal, projectLabel } from './goals.js';
+import { goalRows } from './goal-rows.js';
+import { summarizeGoals } from '../../core/goals.js';
 
 /** @typedef {import('../../modules/index.js').ModuleContext} Ctx */
 /** @typedef {import('../../services/data.js').PageMeta} PageMeta */
@@ -40,6 +43,7 @@ const LOCK_MS = 70_000;
 const SENSE_MIN = 0.33;
 /** Seções do Caderno (como o menu lateral do Notion). */
 const SECTIONS = /** @type {const} */ ([
+  { key: 'metas', label: 'Metas', icon: 'target' },
   { key: 'projetos', label: 'Projetos', icon: 'folder' },
   { key: 'tarefas', label: 'Tarefas', icon: 'listChecks' },
   { key: 'reunioes', label: 'Reuniões', icon: 'mic' },
@@ -158,14 +162,16 @@ export async function render(ctx) {
 
   function drawTree() {
     const roots = childrenOf(null);
-    const docs = roots.filter((p) => p.kind === 'page');
+    const docs = roots.filter((p) => p.kind === 'page' && !isGoal(p));
+    const inGoal = Boolean(currentId && isGoal(byId.get(currentId)));
+    const goalsCount = alive().filter(isGoal).length;
     const projects = roots.filter((p) => p.kind === 'project');
     const favs = favorites.map((id) => byId.get(id)).filter((p) => p && !p.archivedAt);
     const open = tasks.filter((t) => t.status !== 'done' && t.assigneeId === user?.id).length;
     setHtml(
       tree,
       html`<a class="cad-link ${view === 'home' ? 'is-active' : ''}" href="#/workspace">${icon('home')}<span>Início</span></a>
-        ${SECTIONS.map((s) => html`<a class="cad-link ${view === s.key ? 'is-active' : ''}" href="#/workspace/${s.key}">${icon(s.icon)}<span>${s.label}</span>${s.key === 'tarefas' && open ? html`<small>${open}</small>` : ''}</a>`)}
+        ${SECTIONS.map((s) => html`<a class="cad-link ${view === s.key || (s.key === 'metas' && inGoal) ? 'is-active' : ''}" href="#/workspace/${s.key}">${icon(s.icon)}<span>${s.label}</span>${s.key === 'tarefas' && open ? html`<small>${open}</small>` : ''}${s.key === 'metas' && goalsCount ? html`<small>${goalsCount}</small>` : ''}</a>`)}
         ${favs.length ? html`<p class="cad-group">Favoritos</p>${favs.map((p) => item(/** @type {PageMeta} */ (p), 0))}` : ''}
         ${projects.length ? html`<p class="cad-group">Projetos internos</p>${projects.map((p) => item(p, 0))}` : ''}
         <p class="cad-group">Páginas</p>
@@ -220,6 +226,7 @@ export async function render(ctx) {
   bindActions(root, {
     'new-page': () => create({ templateId: 'blank' }),
     'new-meeting': () => create({ templateId: 'meeting' }),
+    'new-goal': () => newGoal(viewCtx),
     'new-child': (el) => create({ templateId: 'blank', parentId: el.dataset.id ?? null }),
     template: (el) => create({ templateId: el.dataset.id }),
     expand: (el) => {
@@ -312,49 +319,77 @@ export async function render(ctx) {
 
   // Início ------------------------------------------------------------------------------------
   function drawHome() {
-    const recent = alive().slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 8);
-    const meetings = alive().filter((p) => p.kind === 'meeting').sort((a, b) => (b.meetingDate ?? b.createdAt).localeCompare(a.meetingDate ?? a.createdAt)).slice(0, 5);
-    const mine = tasks.filter((t) => t.status !== 'done' && t.assigneeId === user?.id).sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999')).slice(0, 12);
     const todayKey = today();
+    const recent = alive().filter((p) => !isGoal(p)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 8);
+    const meetings = alive().filter((p) => p.kind === 'meeting').sort((a, b) => (b.meetingDate ?? b.createdAt).localeCompare(a.meetingDate ?? a.createdAt)).slice(0, 5);
+    const open = tasks.filter((t) => t.status !== 'done');
+    const mineAll = open.filter((t) => t.assigneeId === user?.id).sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'));
+    const mine = mineAll.slice(0, 12);
+    const late = open.filter((t) => t.dueDate && t.dueDate < todayKey).length;
+    const goals = summarizeGoals(pages, new Map(tasks.map((t) => [t.id, t])), todayKey);
+    const going = goals.filter((g) => !g.state.reached);
+    const month = todayKey.slice(0, 7);
+    const meetMonth = alive().filter((p) => p.kind === 'meeting' && (p.meetingDate ?? p.createdAt).startsWith(month)).length;
     setHtml(
       main,
       html`<header class="page-head">
-          <div><h1 class="page-title nt-title">${icon('book')}<span>Caderno</span></h1><p class="page-sub">Projetos, tarefas, reuniões e documentos de ${org.name}</p></div>
+          <div><p class="eyebrow">${icon('book')}${org.name}</p><h1 class="page-title">Caderno</h1>
+            <p class="page-sub">Metas, projetos, tarefas, reuniões e documentos da equipe num lugar só.</p></div>
           ${manage
             ? html`<div class="page-actions">
-                <button type="button" class="btn btn--secondary" data-action="new-meeting">${icon('mic')}<span>Nova reunião</span></button>
                 <button type="button" class="btn btn--secondary" data-action="ask-notebook">${icon('sparkles')}<span>Perguntar ao Caderno</span></button>
+                <button type="button" class="btn btn--secondary" data-action="new-meeting">${icon('mic')}<span>Nova reunião</span></button>
+                <button type="button" class="btn btn--secondary" data-action="new-goal">${icon('target')}<span>Nova meta</span></button>
                 <button type="button" class="btn btn--primary" data-action="new-page">${icon('plus')}<span>Nova página</span></button>
               </div>`
             : ''}
         </header>
-        ${manage
-          ? html`<section class="cad-templates" aria-label="Começar com um modelo">
-              ${TEMPLATES.map((t) => html`<button type="button" class="cad-tpl" data-action="template" data-id="${t.id}"><span class="cad-tpl__icon" aria-hidden="true">${icon(/** @type {any} */ (t.icon))}</span><strong>${t.title}</strong><small>${t.hint}</small></button>`)}
-            </section>`
-          : ''}
+        <dl class="stat-strip">
+          <div><span class="stat-icon" aria-hidden="true">${icon('target')}</span><dt>Metas em andamento</dt><dd class="mono">${going.length}</dd><span class="stat-note">${goals.length - going.length} alcançada${goals.length - going.length === 1 ? '' : 's'}</span></div>
+          <div><span class="stat-icon" aria-hidden="true">${icon('listChecks')}</span><dt>Tarefas abertas</dt><dd class="mono">${open.length}</dd><span class="stat-note">${mineAll.length} com você</span></div>
+          <div><span class="stat-icon" aria-hidden="true">${icon('clock')}</span><dt>Atrasadas</dt><dd class="mono ${late ? 'is-overdue' : ''}">${late}</dd><span class="stat-note">tarefas com prazo vencido</span></div>
+          <div><span class="stat-icon" aria-hidden="true">${icon('mic')}</span><dt>Reuniões no mês</dt><dd class="mono">${meetMonth}</dd><span class="stat-note">com ata e tarefas</span></div>
+        </dl>
         <div class="cad-home">
-          <section class="panel" aria-labelledby="mine-title">
-            <header class="panel__head"><div><h2 class="panel__title" id="mine-title">Minhas pendências</h2><p class="panel__hint">Tarefas abertas com você como responsável</p></div><a class="link-action" href="#/workspace/tarefas">Ver todas →</a></header>
-            ${mine.length
-              ? html`<ul class="cad-tasks">${mine.map((t) => html`<li class="cad-task">
-                  <button type="button" class="ed-check" data-action="task-done" data-id="${t.id}" aria-label="Concluir ${t.title}"></button>
-                  <a href="${t.pageId ? `#/workspace/${t.pageId}` : t.productId ? `#/projects/${t.productId}` : '#/workspace/tarefas'}"><strong>${t.title}</strong><small>${[t.pageTitle, t.projectName].filter(Boolean).join(' · ') || 'Tarefa'}</small></a>
-                  ${t.dueDate ? html`<span class="cad-due ${t.dueDate < todayKey ? 'is-late' : t.dueDate === todayKey ? 'is-today' : ''}">${t.dueDate === todayKey ? 'hoje' : formatDate(t.dueDate)}</span>` : ''}
-                </li>`)}</ul>`
-              : emptyState({ title: 'Nada pendente com você', text: 'Tarefas com você como responsável aparecem aqui e no Hoje.', compact: true })}
-          </section>
-          <section class="panel" aria-labelledby="recent-title">
-            <header class="panel__head"><h2 class="panel__title" id="recent-title">Editadas por último</h2></header>
-            ${recent.length
-              ? html`<ul class="nb-list">${recent.map((p) => html`<li><a class="nb-list__link" href="#/workspace/${p.id}">${pageIcon(p)}<span class="nb-list__title">${pageTitle(p)}</span><small title="${formatDateTime(p.updatedAt)}">${formatRelative(p.updatedAt)}${p.editorName ? ` · ${p.editorName}` : ''}</small></a></li>`)}</ul>`
-              : emptyState({ title: 'Caderno vazio', text: manage ? 'Comece com um modelo acima ou crie uma página.' : 'Quando a equipe criar páginas, elas aparecem aqui.', compact: true })}
-          </section>
+          <div class="cad-home__col">
+            <section class="panel" aria-labelledby="goals-title">
+              <header class="panel__head"><div><h2 class="panel__title" id="goals-title">Metas em andamento</h2><p class="panel__hint">O próximo passo de cada caminho e quem resolve</p></div><a class="link-action" href="#/workspace/metas">Todas as metas →</a></header>
+              ${going.length
+                ? goalRows(going.slice(0, 4), { me: user?.id ?? null, nameOf: memberName, projectOf: (p) => projectLabel(viewCtx, p), compact: true, todayKey })
+                : html`<div class="empty empty--compact"><p class="empty__title">Nenhuma meta em andamento</p><p class="empty__text">Uma meta vira um caminho: atividades, decisões e dúvidas até a chegada.</p>${manage ? html`<button type="button" class="btn btn--secondary btn--sm" data-action="new-goal">${icon('target')}<span>Criar uma meta</span></button>` : ''}</div>`}
+            </section>
+            <section class="panel" aria-labelledby="mine-title">
+              <header class="panel__head"><div><h2 class="panel__title" id="mine-title">Minhas pendências</h2><p class="panel__hint">Tarefas abertas com você como responsável</p></div><a class="link-action" href="#/workspace/tarefas">Ver todas →</a></header>
+              ${mine.length
+                ? html`<ul class="cad-tasks">${mine.map((t) => html`<li class="cad-task">
+                    <button type="button" class="ed-check" data-action="task-done" data-id="${t.id}" aria-label="Concluir ${t.title}"></button>
+                    <a href="${t.pageId ? `#/workspace/${t.pageId}` : t.productId ? `#/projects/${t.productId}` : '#/workspace/tarefas'}"><strong>${t.title}</strong><small>${[t.pageTitle, t.projectName].filter(Boolean).join(' · ') || 'Tarefa'}</small></a>
+                    ${t.dueDate ? html`<span class="cad-due ${t.dueDate < todayKey ? 'is-late' : t.dueDate === todayKey ? 'is-today' : ''}">${t.dueDate === todayKey ? 'hoje' : formatDate(t.dueDate)}</span>` : ''}
+                  </li>`)}</ul>`
+                : emptyState({ title: 'Nada pendente com você', text: 'Tarefas com você como responsável aparecem aqui e no Hoje.', compact: true })}
+            </section>
+          </div>
+          <div class="cad-home__col">
+            <section class="panel" aria-labelledby="recent-title">
+              <header class="panel__head"><h2 class="panel__title" id="recent-title">Editadas por último</h2></header>
+              ${recent.length
+                ? html`<ul class="nb-list">${recent.map((p) => html`<li><a class="nb-list__link" href="#/workspace/${p.id}">${pageIcon(p)}<span class="nb-list__title">${pageTitle(p)}</span><small title="${formatDateTime(p.updatedAt)}">${formatRelative(p.updatedAt)}${p.editorName ? ` · ${p.editorName}` : ''}</small></a></li>`)}</ul>`
+                : emptyState({ title: 'Caderno vazio', text: manage ? 'Comece com um modelo abaixo ou crie uma página.' : 'Quando a equipe criar páginas, elas aparecem aqui.', compact: true })}
+            </section>
+            ${meetings.length
+              ? html`<section class="panel" aria-labelledby="meet-title">
+                  <header class="panel__head"><h2 class="panel__title" id="meet-title">Reuniões recentes</h2><a class="link-action" href="#/workspace/reunioes">Todas →</a></header>
+                  <ul class="nb-list">${meetings.map((p) => html`<li><a class="nb-list__link" href="#/workspace/${p.id}">${pageIcon(p)}<span class="nb-list__title">${pageTitle(p)}</span><small>${p.meetingDate ? formatDate(p.meetingDate) : formatRelative(p.createdAt)}</small></a></li>`)}</ul>
+                </section>`
+              : ''}
+          </div>
         </div>
-        ${meetings.length
-          ? html`<section class="panel" aria-labelledby="meet-title">
-              <header class="panel__head"><h2 class="panel__title" id="meet-title">Reuniões recentes</h2></header>
-              <ul class="nb-list">${meetings.map((p) => html`<li><a class="nb-list__link" href="#/workspace/${p.id}">${pageIcon(p)}<span class="nb-list__title">${pageTitle(p)}</span><small>${p.meetingDate ? formatDate(p.meetingDate) : formatRelative(p.createdAt)}</small></a></li>`)}</ul>
+        ${manage
+          ? html`<section class="cad-start" aria-labelledby="tpl-title">
+              <h2 class="cad-start__title" id="tpl-title">Começar com um modelo</h2>
+              <div class="cad-templates">
+                ${TEMPLATES.map((t) => html`<button type="button" class="cad-tpl" data-action="template" data-id="${t.id}"><span class="cad-tpl__icon" aria-hidden="true">${icon(/** @type {any} */ (t.icon))}</span><span class="cad-tpl__text"><strong>${t.title}</strong><small>${t.hint}</small></span></button>`)}
+              </div>
             </section>`
           : ''}`,
     );
@@ -546,6 +581,7 @@ export async function render(ctx) {
   if (view === 'home') return drawHome();
   if (view === 'trash') return drawTrash();
   if (view === 'files') return drawFiles();
+  if (view === 'metas') return renderGoals(main, viewCtx);
   if (view === 'projetos') return renderProjects(main, viewCtx);
   if (view === 'tarefas') return renderTasks(main, viewCtx);
   if (view === 'reunioes') return renderMeetings(main, viewCtx);
@@ -570,6 +606,7 @@ export async function render(ctx) {
       return;
     }
     const p = /** @type {Page} */ (page);
+    if (isGoal(p)) return renderGoal(main, viewCtx, p);
     document.title = `${pageTitle(p)} · Caderno — DUMTech Master`;
     const lockedBy = p.editingBy && p.editingBy !== user?.id && p.editingAt && Date.now() - Date.parse(p.editingAt) < LOCK_MS ? p.editingName || 'Outra pessoa' : null;
     let readOnly = !manage || Boolean(lockedBy) || Boolean(p.archivedAt);
@@ -603,16 +640,21 @@ export async function render(ctx) {
         </div>
         ${p.archivedAt ? html`<p class="notice notice--warn pg-notice">Esta página está na lixeira. ${manage ? html`<button type="button" class="link-action" data-page="restore">Restaurar</button>` : ''}</p>` : ''}
         ${lockedBy ? html`<p class="notice notice--warn pg-notice" data-lock><strong>${lockedBy} está editando agora.</strong> Você vê só para leitura para não sobrescrever. ${manage ? html`<button type="button" class="link-action" data-page="unlock">Editar mesmo assim</button>` : ''}</p>` : ''}
+        <div class="pg-layout">
+        <div class="pg-doc">
         <header class="pg-head">
           <button type="button" class="pg-icon" data-page="icon" ${readOnly ? html`disabled` : ''} aria-label="Escolher ícone e cor" title="Ícone e cor">${pageIcon({ icon: iconValue, kind: p.kind, iconColor })}</button>
           <h1 class="pg-title" data-title contenteditable="${readOnly ? 'false' : 'true'}" spellcheck="true" data-ph="Sem título">${title}</h1>
-          <div class="pg-meta" data-meta></div>
-          <dl class="props pg-props" data-props></dl>
         </header>
         <div data-meeting></div>
         <div class="pg-body" data-editor></div>
         <div data-project-tasks></div>
-        <div data-below></div>
+        </div>
+        <aside class="pg-rail" aria-label="Detalhes da página">
+          <section class="pg-card"><h2 class="pg-card__title">Detalhes</h2><div class="pg-meta" data-meta></div><dl class="props pg-props" data-props></dl></section>
+          <div data-below></div>
+        </aside>
+        </div>
       </article>`,
     );
     const status = /** @type {HTMLElement} */ ($('[data-status]', main));

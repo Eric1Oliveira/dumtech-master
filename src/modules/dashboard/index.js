@@ -9,7 +9,10 @@ import { roleName } from '../../core/permissions.js';
 import { billingMessage } from '../../core/billing.js';
 import { whatsappLink } from '../../core/customers.js';
 import { dayLabel, greeting } from '../../core/today.js';
-import { todayBoard } from '../../core/boards.js';
+import { todayBoard, moneyBoard } from '../../core/boards.js';
+import { areaChart, donutChart } from '../../shared/components/charts.js';
+import { summarizeGoals } from '../../core/goals.js';
+import { goalRows } from '../workspace/goal-rows.js';
 import { today } from '../../core/validate.js';
 import { data } from '../../services/data.js';
 import { canDo } from '../../services/auth.js';
@@ -42,15 +45,35 @@ export async function render({ root, signal }) {
         </div>
       </header>
       <div data-numbers><div class="skeleton"></div></div>
-      <section class="panel" aria-labelledby="todo-title">
-        <header class="panel__head"><div><h2 class="panel__title" id="todo-title">Precisa de você</h2><p class="panel__hint" data-count></p></div></header>
-        <div data-list><div class="skeleton"></div></div>
-      </section>
-      <section class="panel" aria-labelledby="live-title" data-board-panel hidden>
-        <header class="panel__head"><div><h2 class="panel__title" id="live-title">Publicados</h2><p class="panel__hint">Verificados a cada minuto pelo servidor</p></div>
-          <a class="link-action" href="#/projects">Todos os projetos →</a></header>
-        <div class="live-grid" data-board></div>
-      </section>`,
+      <div class="today-grid">
+        <div class="today-grid__main">
+          <section class="panel" aria-labelledby="todo-title">
+            <header class="panel__head"><div><h2 class="panel__title" id="todo-title">Precisa de você</h2><p class="panel__hint" data-count></p></div></header>
+            <div data-list><div class="skeleton"></div></div>
+          </section>
+          <section class="panel" aria-labelledby="goals-title" data-goals-panel hidden>
+            <header class="panel__head"><div><h2 class="panel__title" id="goals-title">Metas em andamento</h2><p class="panel__hint">O próximo passo de cada meta e quem resolve</p></div>
+              <a class="link-action" href="#/workspace/metas">Todas as metas →</a></header>
+            <div data-goals></div>
+          </section>
+          <section class="panel" aria-labelledby="flow-title" data-flow-panel hidden>
+            <header class="panel__head"><div><h2 class="panel__title" id="flow-title">Recebido por mês</h2><p class="panel__hint" data-flow-hint></p></div>
+              <a class="link-action" href="#/finance">Dinheiro →</a></header>
+            <div data-flow></div>
+          </section>
+        </div>
+        <div class="today-grid__aside">
+          <section class="panel" aria-labelledby="mix-title" data-mix-panel hidden>
+            <header class="panel__head"><div><h2 class="panel__title" id="mix-title">Mensalidades por projeto</h2><p class="panel__hint">De quem está pagando hoje</p></div></header>
+            <div data-mix></div>
+          </section>
+          <section class="panel" aria-labelledby="live-title" data-board-panel hidden>
+            <header class="panel__head"><div><h2 class="panel__title" id="live-title">Publicados</h2><p class="panel__hint">Verificados a cada minuto pelo servidor</p></div>
+              <a class="link-action" href="#/projects">Todos os projetos →</a></header>
+            <div class="live-grid" data-board></div>
+          </section>
+        </div>
+      </div>`,
   );
 
   /** @type {any} */
@@ -58,7 +81,7 @@ export async function render({ root, signal }) {
 
   const load = async () => {
     const todayKey = today();
-    const [products, subs, payments, customers, contacts, monitors, assets, links, tasks, proposals, billing] = await Promise.all([
+    const [products, subs, payments, customers, contacts, monitors, assets, links, tasks, proposals, billing, pages, members] = await Promise.all([
       canDo('products.view') ? data.products.list(org.id) : [],
       canDo('products.view') ? data.customerProducts.list(org.id) : [],
       canDo('customers.view') ? data.payments.list(org.id) : null,
@@ -70,8 +93,36 @@ export async function render({ root, signal }) {
       canDo('projects.view') ? data.tasks.list(org.id) : [],
       canDo('proposals.view') ? data.proposals.list(org.id) : [],
       data.settings.get(org.id, 'billing').catch(() => null),
+      canDo('workspace.view') ? data.pages.list(org.id).catch(() => []) : [],
+      canDo('workspace.view') ? data.members.list(org.id).catch(() => []) : [],
     ]);
     state = todayBoard({ products, subs, payments, customers, contacts, monitors, assets, links, tasks, proposals, billing }, { todayKey, me: user?.id ?? null, can: canDo });
+    // Metas do Caderno em andamento: o próximo passo de cada uma, com quem resolve.
+    state.goals = summarizeGoals(pages, new Map(tasks.map((/** @type {any} */ t) => [t.id, t])), todayKey).filter((g) => !g.state.reached);
+    state.pageById = new Map(pages.map((/** @type {any} */ p) => [p.id, p]));
+    state.memberName = (/** @type {string | null} */ id) => { const m = members.find((x) => x.userId === id); return m ? m.name || m.email : ''; };
+    // Recebido mês a mês (mensalidades + implantações): a mesma conta do Dinheiro, sem os lançamentos avulsos.
+    state.months = payments ? moneyBoard({ products, subs, payments, assets, links, entries: [] }, { todayKey, can: canDo }).months.slice().reverse() : null;
+  };
+
+  /** Mensalidades ativas por projeto: os 5 maiores e o resto em "Outros". */
+  const mix = () => {
+    /** @type {Map<string, { name: string, value: number }>} */
+    const by = new Map();
+    for (const s of state.subs) {
+      if (s.status !== 'active' || !s.monthlyAmount) continue;
+      const item = by.get(s.productId) ?? { name: s.productName || 'Sem projeto', value: 0 };
+      item.value += s.monthlyAmount;
+      by.set(s.productId, item);
+    }
+    const list = [...by.values()].sort((a, b) => b.value - a.value);
+    if (list.length <= 6) return list;
+    return [...list.slice(0, 5), { name: `Outros (${list.length - 5})`, value: list.slice(5).reduce((t, x) => t + x.value, 0) }];
+  };
+
+  const monthName = (/** @type {string} */ ym, /** @type {'short' | 'long'} */ size) => {
+    const [y, m] = ym.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('pt-BR', { month: size, year: size === 'long' ? 'numeric' : undefined, timeZone: 'UTC' }).replace('.', '');
   };
 
   const draw = () => {
@@ -80,12 +131,58 @@ export async function render({ root, signal }) {
     setHtml(
       /** @type {HTMLElement} */ ($('[data-numbers]', root)),
       html`<dl class="stat-strip">
-        <div><dt>Mensalidades</dt><dd class="mono">${formatMoney(s.monthly)}</dd><span class="stat-note">por mês, de quem está pagando</span></div>
-        <div><dt>Recebido no mês</dt><dd class="mono">${s.seesBilling ? formatMoney(s.received) : '—'}</dd><span class="stat-note">${s.seesBilling ? `de ${formatMoney(s.expected)} previsto` : 'sem acesso às cobranças'}</span></div>
-        <div><dt>Custo dos serviços</dt><dd class="mono">${s.cost === null ? '—' : formatMoney(s.cost)}</dd><span class="stat-note">por mês, compartilhados + exclusivos</span></div>
-        <div><dt>Lucro estimado</dt><dd class="mono ${s.cost !== null && s.monthly - s.cost < 0 ? 'is-overdue' : ''}">${s.cost === null ? '—' : formatMoney(s.monthly - s.cost)}</dd><span class="stat-note">mensalidades − serviços</span></div>
+        <div><span class="stat-icon" aria-hidden="true">${icon('wallet')}</span><dt>Mensalidades</dt><dd class="mono">${formatMoney(s.monthly)}</dd><span class="stat-note">por mês, de quem está pagando</span></div>
+        <div><span class="stat-icon" aria-hidden="true">${icon('checkCircle')}</span><dt>Recebido no mês</dt><dd class="mono">${s.seesBilling ? formatMoney(s.received) : '—'}</dd>${s.seesBilling && s.expected > 0 ? html`<progress class="meter ${s.received >= s.expected ? 'is-full' : ''}" value="${Math.min(s.received, s.expected)}" max="${s.expected}" aria-label="Recebido do previsto no mês"></progress>` : ''}<span class="stat-note">${s.seesBilling ? `de ${formatMoney(s.expected)} previsto` : 'sem acesso às cobranças'}</span></div>
+        <div><span class="stat-icon" aria-hidden="true">${icon('server')}</span><dt>Custo dos serviços</dt><dd class="mono">${s.cost === null ? '—' : formatMoney(s.cost)}</dd><span class="stat-note">por mês, compartilhados + exclusivos</span></div>
+        <div><span class="stat-icon" aria-hidden="true">${icon('chart')}</span><dt>Lucro estimado</dt><dd class="mono ${s.cost !== null && s.monthly - s.cost < 0 ? 'is-overdue' : ''}">${s.cost === null ? '—' : formatMoney(s.monthly - s.cost)}</dd><span class="stat-note">mensalidades − serviços${s.cost !== null && s.monthly > 0 ? ` · margem ${Math.round(((s.monthly - s.cost) / s.monthly) * 100)}%` : ''}</span></div>
       </dl>`,
     );
+
+    const goalsPanel = /** @type {HTMLElement} */ ($('[data-goals-panel]', root));
+    goalsPanel.hidden = !s.goals.length;
+    if (s.goals.length) {
+      setHtml(
+        /** @type {HTMLElement} */ ($('[data-goals]', root)),
+        goalRows(s.goals.slice(0, 5), {
+          me: user?.id ?? null,
+          nameOf: s.memberName,
+          projectOf: (/** @type {any} */ p) => (p.productId ? s.products.find((/** @type {any} */ x) => x.id === p.productId)?.name ?? '' : s.pageById.get(p.parentId)?.kind === 'project' ? s.pageById.get(p.parentId).title : ''),
+          compact: true,
+          todayKey: today(),
+        }),
+      );
+    }
+
+    const flowPanel = /** @type {HTMLElement} */ ($('[data-flow-panel]', root));
+    flowPanel.hidden = !s.months;
+    if (s.months) {
+      const total = s.months.reduce((t, /** @type {any} */ m) => t + m.fees + m.setups, 0);
+      /** @type {HTMLElement} */ ($('[data-flow-hint]', root)).textContent = `Mensalidades e implantações · ${formatMoney(total)} em 12 meses`;
+      setHtml(
+        /** @type {HTMLElement} */ ($('[data-flow]', root)),
+        areaChart(s.months.map((/** @type {any} */ m) => ({ label: monthName(m.month, 'short'), title: monthName(m.month, 'long'), value: m.fees + m.setups })), {
+          label: `Recebido por mês nos últimos 12 meses: ${formatMoney(total)} no total`,
+          format: formatMoney,
+          empty: 'Nenhum recebimento registrado nos últimos 12 meses. Marque "Pago" nas cobranças e o gráfico aparece aqui.',
+        }),
+      );
+    }
+
+    const slices = canDo('products.view') ? mix() : [];
+    const mixPanel = /** @type {HTMLElement} */ ($('[data-mix-panel]', root));
+    mixPanel.hidden = !slices.length;
+    if (slices.length) {
+      setHtml(
+        /** @type {HTMLElement} */ ($('[data-mix]', root)),
+        donutChart(slices, {
+          label: `Mensalidades por projeto: ${slices.map((x) => `${x.name} ${formatMoney(x.value)}`).join(', ')}`,
+          center: formatMoney(slices.reduce((t, x) => t + x.value, 0)),
+          sub: 'por mês',
+          format: formatMoney,
+          empty: '',
+        }),
+      );
+    }
     const count = /** @type {HTMLElement} */ ($('[data-count]', root));
     count.textContent = s.items.length ? `${s.items.length} ${s.items.length === 1 ? 'item' : 'itens'}${late ? ` · ${late} urgente${late > 1 ? 's' : ''}` : ''}` : 'Nada pendente';
     setHtml(

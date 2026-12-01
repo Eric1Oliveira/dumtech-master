@@ -688,7 +688,7 @@ export function renderDocs(main, ctx, templates) {
   let query = '';
   const draw = () => {
     const docs = ctx.pages
-      .filter((p) => p.kind === 'page' && !p.archivedAt)
+      .filter((p) => p.kind === 'page' && !p.archivedAt && !p.props?.goal)
       .filter((p) => !type || (p.props?.docType ?? 'note') === type)
       .filter((p) => !query || normalize(p.title).includes(normalize(query)))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));

@@ -211,6 +211,39 @@ function pageRow(input) {
   return row;
 }
 
+// Tempo real do Caderno -------------------------------------------------------------------------
+// Um canal único por organização, compartilhado por todas as telas abertas. Recebe por dois caminhos:
+// (1) broadcast — toda gravação avisa a equipe na hora, sem depender de configuração do banco; e
+// (2) postgres_changes — se o Realtime das tabelas estiver ligado (migration 20261217). Qualquer um
+// basta; quando os dois chegam, a tela junta num refresh só. Assim o tempo real funciona de imediato.
+/** @type {Map<string, { channel: any, handlers: Set<(change: any) => void> }>} */
+const cadernoSync = new Map();
+async function cadernoChannel(/** @type {string} */ orgId) {
+  let entry = cadernoSync.get(orgId);
+  if (entry) return entry;
+  const sb = await getClient();
+  /** @type {Set<(change: any) => void>} */
+  const handlers = new Set();
+  const channel = sb.channel(`caderno-sync:${orgId}`, { config: { broadcast: { self: false } } });
+  channel.on('broadcast', { event: 'change' }, (/** @type {any} */ msg) => {
+    for (const h of handlers) h(msg.payload);
+  });
+  for (const table of ['pages', 'tasks']) {
+    channel.on('postgres_changes', { event: '*', schema: 'public', table, filter: `org_id=eq.${orgId}` }, (/** @type {any} */ p) => {
+      const row = p.new && Object.keys(p.new).length ? p.new : p.old;
+      for (const h of handlers) h({ table, event: p.eventType, id: row?.id ?? null });
+    });
+  }
+  channel.subscribe();
+  entry = { channel, handlers };
+  cadernoSync.set(orgId, entry);
+  return entry;
+}
+/** Avisa a equipe que algo do Caderno mudou (broadcast; não espera confirmação). */
+function notifyCaderno(/** @type {string} */ orgId, /** @type {{ table: string, event: string, id: string | null }} */ change) {
+  cadernoChannel(orgId).then((entry) => entry.channel.send({ type: 'broadcast', event: 'change', payload: change })).catch(() => {});
+}
+
 /** @type {import('./data.js').Backend} */
 export const supabaseBackend = {
 
@@ -644,14 +677,29 @@ export const supabaseBackend = {
     },
   },
 
-  tasks: orgTable('tasks', {
-    select: '*, assignee:profiles!tasks_assignee_id_fkey(full_name, email), product:products(name), page:pages(title)',
-    order: 'position',
-    normalize: normalizeTask,
-    map: mapTask,
-    denied: 'Seu papel não permite editar tarefas.',
-    fixed: ['product_id'],
-  }),
+  tasks: (() => {
+    const base = orgTable('tasks', {
+      select: '*, assignee:profiles!tasks_assignee_id_fkey(full_name, email), product:products(name), page:pages(title)',
+      order: 'position',
+      normalize: normalizeTask,
+      map: mapTask,
+      denied: 'Seu papel não permite editar tarefas.',
+      fixed: ['product_id'],
+    });
+    // Toda mudança de tarefa avisa o Caderno (atividades de metas e a lista de Tarefas atualizam ao vivo).
+    return {
+      list: base.list,
+      async save(orgId, input, id) {
+        const savedId = await base.save(orgId, input, id);
+        notifyCaderno(orgId, { table: 'tasks', event: id ? 'UPDATE' : 'INSERT', id: savedId });
+        return savedId;
+      },
+      async remove(orgId, id) {
+        await base.remove(orgId, id);
+        notifyCaderno(orgId, { table: 'tasks', event: 'DELETE', id });
+      },
+    };
+  })(),
 
   assets: orgTable('infra_assets', {
     select: '*, product:products(name), owner:profiles!infra_assets_owner_id_fkey(full_name, email)',
@@ -912,6 +960,7 @@ export const supabaseBackend = {
       const sb = await getClient();
       const row = pageRow(input);
       const created = unwrap(await sb.from('pages').insert({ ...row, org_id: orgId }).select('id, updated_at').single());
+      notifyCaderno(orgId, { table: 'pages', event: 'INSERT', id: created.id });
       return { id: created.id, updatedAt: created.updated_at };
     },
     async save(orgId, id, changes, expectedUpdatedAt = null) {
@@ -919,7 +968,10 @@ export const supabaseBackend = {
       let query = sb.from('pages').update(pageRow(changes)).eq('id', id).eq('org_id', orgId);
       if (expectedUpdatedAt) query = query.eq('updated_at', expectedUpdatedAt);
       const rows = unwrap(await query.select('updated_at'));
-      if (rows.length) return { updatedAt: rows[0].updated_at };
+      if (rows.length) {
+        notifyCaderno(orgId, { table: 'pages', event: 'UPDATE', id });
+        return { updatedAt: rows[0].updated_at };
+      }
       const exists = unwrap(await sb.from('pages').select('id').eq('id', id).eq('org_id', orgId).maybeSingle());
       if (exists && expectedUpdatedAt) throw Object.assign(new Error('Outra pessoa salvou esta página enquanto você editava.'), { code: 'conflict' });
       throw new Error(exists ? 'Seu papel não permite editar páginas.' : 'Esta página não existe mais.');
@@ -928,15 +980,18 @@ export const supabaseBackend = {
       const sb = await getClient();
       const rows = unwrap(await sb.from('pages').update({ archived_at: archived ? new Date().toISOString() : null }).eq('id', id).eq('org_id', orgId).select('id'));
       if (!rows.length) throw new Error('Seu papel não permite editar páginas.');
+      notifyCaderno(orgId, { table: 'pages', event: 'UPDATE', id });
     },
     async remove(orgId, id) {
       const sb = await getClient();
       const rows = unwrap(await sb.from('pages').delete().eq('id', id).eq('org_id', orgId).select('id'));
       if (!rows.length) throw new Error('Seu papel não permite excluir páginas.');
+      notifyCaderno(orgId, { table: 'pages', event: 'DELETE', id });
     },
-    async heartbeat(_orgId, id, on) {
+    async heartbeat(orgId, id, on) {
       const sb = await getClient();
       unwrap(await sb.rpc('page_heartbeat', { p_id: id, p_on: on }));
+      notifyCaderno(orgId, { table: 'pages', event: 'UPDATE', id }); // o "também está editando" aparece na hora
     },
     async versions(orgId, pageId) {
       const sb = await getClient();
@@ -961,23 +1016,17 @@ export const supabaseBackend = {
     /** Mudanças ao vivo nas páginas e tarefas da organização (Realtime). Chama handler a cada inclusão,
      *  edição ou exclusão; devolve a função para desligar. */
     live(orgId, handler) {
-      /** @type {any} */
-      let channel = null;
+      /** @type {{ handlers: Set<(change: any) => void> } | null} */
+      let entry = null;
       let stopped = false;
-      getClient().then((sb) => {
+      cadernoChannel(orgId).then((e) => {
         if (stopped) return;
-        channel = sb.channel(`caderno:${orgId}:${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`);
-        for (const table of ['pages', 'tasks']) {
-          channel.on('postgres_changes', { event: '*', schema: 'public', table, filter: `org_id=eq.${orgId}` }, (/** @type {any} */ payload) => {
-            const row = payload.new && Object.keys(payload.new).length ? payload.new : payload.old;
-            handler({ table, event: payload.eventType, id: row?.id ?? null });
-          });
-        }
-        channel.subscribe();
+        entry = e;
+        e.handlers.add(handler);
       }).catch(() => {});
       return () => {
         stopped = true;
-        if (channel) getClient().then((sb) => sb.removeChannel(channel)).catch(() => {});
+        if (entry) entry.handlers.delete(handler); // o canal segue vivo para as outras telas
       };
     },
 

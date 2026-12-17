@@ -1,15 +1,15 @@
-// Ditado: grava o microfone até a pessoa clicar em "Parar" e transcreve com o Whisper local.
-// Usado no "adicionar rápido" de tarefas e nas páginas do Caderno. O áudio não sai do computador.
+// Ditado: grava o microfone até a pessoa clicar em "Parar" e transcreve com o Whisper na nuvem (Groq, grátis).
+// Usado no "adicionar rápido" de tarefas e nas páginas do Caderno. Nada para baixar.
 
 import { html } from '../../shared/utils/dom.js';
 import { openDialog } from '../../shared/components/dialog.js';
 import { formatClock, cleanSegments } from '../../core/minutes.js';
 import { startRecording } from './recorder.js';
-import { transcriber, okToDownloadWhisper } from './ai.js';
+import { transcriber, aiOn } from './ai.js';
 
 /** @param {{ title?: string, hint?: string }} [options] @returns {Promise<string | null>} */
 export async function dictate({ title = 'Ditar', hint = 'Fale normalmente e clique em "Parar e usar" quando terminar.' } = {}) {
-  if (!(await okToDownloadWhisper())) return null;
+  if (!aiOn()) return null;
   /** @type {{ audio: Float32Array, offset: number, who: string | null }[]} */
   let chunks = [];
   /** @type {Awaited<ReturnType<typeof startRecording>> | null} */
@@ -40,7 +40,7 @@ export async function dictate({ title = 'Ditar', hint = 'Fale normalmente e cliq
   }, 500);
   const done = openDialog({
     title,
-    description: `${hint} O áudio fica só no seu computador.`,
+    description: `${hint} O áudio vai para a IA (Groq) só para virar texto.`,
     body: html`<div class="dict" role="status">
         <span class="mt-rec__dot" aria-hidden="true"></span>
         <span class="mono" data-dict-time>00:00</span>
@@ -55,7 +55,7 @@ export async function dictate({ title = 'Ditar', hint = 'Fale normalmente e cliq
       const ready = await loading;
       if (ready instanceof Error) throw ready;
       const parts = [];
-      for (const c of chunks) parts.push(...(await transcriber.run(c.audio, c.offset, null)));
+      for (const segs of await Promise.all(chunks.map((c) => transcriber.run(c.audio, c.offset, null, setStatus)))) parts.push(...segs);
       text = cleanSegments(parts).map((s) => s.text).join(' ').replace(/\s+/g, ' ').trim();
       if (!text) {
         chunks = [];

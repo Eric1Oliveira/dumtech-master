@@ -30,7 +30,7 @@ import { formatDate } from '../../shared/utils/format.js';
  * @property {(current: string | null) => Promise<string | null | undefined>} askLink   undefined = cancelou
  * @property {boolean} canTasks
  * @property {() => void} onSave   Ctrl+S
- * @property {((text: string) => Promise<string | null>) | null} [aiRewrite]   IA local: devolve o texto novo (ou null)
+ * @property {((text: string) => Promise<string | null>) | null} [aiRewrite]   IA: devolve o texto novo (ou null)
  */
 
 const esc = escapeHtml;
@@ -613,7 +613,7 @@ export function createEditor(host, { blocks: initial, readOnly = false, ctx, onC
     toolbar.style.top = `${Math.max(8, rect.top - toolbar.offsetHeight - 8)}px`;
   }
 
-  /** IA local reescreve o trecho selecionado (pode virar vários blocos, ex.: lista de tarefas). */
+  /** A IA reescreve o trecho selecionado (pode virar vários blocos, ex.: lista de tarefas). */
   async function aiSelection() {
     const anchor = getSelection()?.anchorNode ?? null;
     const el = /** @type {HTMLElement | null} */ ((anchor?.nodeType === Node.ELEMENT_NODE ? /** @type {Element} */ (anchor) : anchor?.parentElement)?.closest('.ed-text') ?? null);

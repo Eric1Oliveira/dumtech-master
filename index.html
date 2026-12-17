@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <!-- O hash em script-src e o ws:// local liberam só o recarregamento do Live Server (VS Code).
-       wasm/worker/huggingface/raw.githubusercontent: IA local do Caderno (modelos baixados uma vez; o áudio não sai daqui). -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-vvt4KWwuNr51XfE5m+hzeNEGhiOfZzG97ccfqGsPwvE='; worker-src 'self' blob:; style-src 'self'; font-src 'self'; img-src 'self' data: blob: https://*.supabase.co; media-src 'self' blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://rdap.registro.br https://rdap.verisign.com https://api.telegram.org https://huggingface.co https://*.huggingface.co https://*.hf.co https://raw.githubusercontent.com ws://127.0.0.1:* ws://localhost:*; base-uri 'self'; form-action 'self'; object-src 'none'">
+       wasm/worker: leitura de imagem e PDF (OCR) roda no navegador. A IA vai pela função "ai" do Supabase. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-vvt4KWwuNr51XfE5m+hzeNEGhiOfZzG97ccfqGsPwvE='; worker-src 'self' blob:; style-src 'self'; font-src 'self'; img-src 'self' data: blob: https://*.supabase.co; media-src 'self' blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://rdap.registro.br https://rdap.verisign.com https://api.telegram.org ws://127.0.0.1:* ws://localhost:*; base-uri 'self'; form-action 'self'; object-src 'none'">
   <meta name="color-scheme" content="light dark">
   <title>DUMTech Master</title>
   <link rel="icon" href="assets/images/favicon.svg" type="image/svg+xml">

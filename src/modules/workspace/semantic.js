@@ -1,39 +1,16 @@
 // Busca pelo sentido no Caderno: acha páginas e reuniões mesmo sem a palavra exata
-// ("aquela reunião sobre preço"). Vetores calculados no navegador (paraphrase-multilingual-MiniLM, WASM:
-// funciona sem placa de vídeo) e guardados na memória da aba. Nada sai do computador.
+// ("aquela reunião sobre preço"). A IA (Groq, grátis) lê título e começo de cada página e escolhe as do
+// assunto. Nada para baixar. Os textos ficam na memória da aba.
 
 import { data } from '../../services/data.js';
 import { blocksToText } from '../../core/blocks.js';
 import { transcriptText } from '../../core/minutes.js';
-import { confirmDialog } from '../../shared/components/dialog.js';
-import { embedder, accepted, accept, aiLevel } from './ai.js';
+import { aiLevel, minutesModel } from './ai.js';
 
 /** @typedef {{ id: string, stamp: string, title: string, text: string }} Doc */
 
 /** @type {Map<string, Doc>} */
 const texts = new Map();
-/** Vetores de cada página, um por trecho (o modelo lê ~100 palavras por vez). @type {Map<string, { stamp: string, vecs: number[][] }>} */
-const vectors = new Map();
-const CHUNK = 450;
-const MAX_CHUNKS = 12;
-
-/** Trechos de até ~450 letras, cortados entre palavras; o título abre o primeiro. @param {Doc} d @returns {string[]} */
-function chunks(d) {
-  /** @type {string[]} */
-  const out = [];
-  let cur = d.title.trim();
-  for (const word of d.text.split(/\s+/)) {
-    if (!word) continue;
-    if (cur && cur.length + word.length + 1 > CHUNK) {
-      out.push(cur);
-      cur = '';
-      if (out.length === MAX_CHUNKS) return out;
-    }
-    cur = cur ? `${cur} ${word}` : word;
-  }
-  if (cur) out.push(cur);
-  return out.length ? out : ['Sem título'];
-}
 
 /** Texto das páginas (busca no servidor só o que mudou). @param {string} orgId @param {{ id: string, updatedAt: string }[]} metas @returns {Promise<Doc[]>} */
 export async function pageTexts(orgId, metas) {
@@ -51,49 +28,40 @@ export async function pageTexts(orgId, metas) {
   return metas.map((m) => texts.get(m.id)).filter((d) => d !== undefined);
 }
 
-/** Pode usar (pergunta uma vez antes de baixar ~120 MB)? */
+/** Pode usar? (só precisa da IA ligada) */
 export async function semanticAllowed() {
-  if (aiLevel() === 'off') return false;
-  if (accepted('embed')) return true;
-  if (sessionStorage.getItem('dum.embed.no')) return false;
-  const ok = await confirmDialog({
-    title: 'Ligar a busca pelo sentido?',
-    message: 'Na primeira vez o Master baixa um modelo pequeno (cerca de 120 MB) que entende o sentido do texto. Ele roda aqui no navegador, até sem placa de vídeo.',
-    confirmLabel: 'Baixar e buscar',
-  });
-  if (ok) accept('embed');
-  else sessionStorage.setItem('dum.embed.no', '1');
-  return ok;
+  return aiLevel() !== 'off';
 }
 
-const dot = (/** @type {number[]} */ a, /** @type {number[]} */ b) => {
-  let s = 0;
-  for (let i = 0; i < a.length; i += 1) s += a[i] * b[i];
-  return s;
-};
-
 /**
- * Ordena pelo sentido: nota de 0 a 1 do trecho mais parecido da página (acima de ~0,33 já é do assunto).
+ * Ordena pelo sentido: as páginas que a IA aponta como do assunto ganham nota de 0,4 a 1 (a primeira = 1);
+ * as outras ficam com 0.
  * @param {string} query @param {Doc[]} docs @param {(text: string, pct: number | null) => void} [onStatus]
  */
 export async function semanticRank(query, docs, onStatus) {
-  await embedder.load(onStatus ?? (() => {}));
-  const missing = docs.filter((d) => vectors.get(d.id)?.stamp !== d.stamp);
-  if (missing.length) {
-    onStatus?.(`Lendo ${missing.length} página${missing.length === 1 ? '' : 's'}…`, null);
-    const parts = missing.map(chunks);
-    const vecs = await embedder.embed(parts.flat());
-    let at = 0;
-    missing.forEach((d, i) => {
-      vectors.set(d.id, { stamp: d.stamp, vecs: vecs.slice(at, at + parts[i].length) });
-      at += parts[i].length;
-    });
+  if (!docs.length) return [];
+  onStatus?.('Procurando pelo sentido…', null);
+  const pool = docs.slice(0, 120);
+  const list = pool.map((d, i) => `[${i}] ${d.title} — ${d.text.replace(/\s+/g, ' ').trim().slice(0, 240)}`).join('\n');
+  const answer = await minutesModel.chat([
+    {
+      role: 'system',
+      content: 'Você ajuda a achar páginas no caderno de uma empresa pelo assunto, mesmo sem a palavra exata. ' +
+        'Responda SOMENTE JSON {"paginas": [números]} com até 8 páginas que tratam do assunto da busca, da mais para a menos relevante. ' +
+        'Considere sinônimos e o sentido. Sem nada relevante, responda {"paginas": []}.',
+    },
+    { role: 'user', content: `Busca: ${query}\n\nPáginas:\n${list}` },
+  ], {}, 200, null, (text) => onStatus?.(text, null));
+  /** @type {number[]} */
+  let picked = [];
+  try {
+    const json = JSON.parse(answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1));
+    picked = (Array.isArray(json.paginas) ? json.paginas : []).map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < pool.length);
+  } catch {
+    picked = [];
   }
-  const [q] = await embedder.embed([query]);
-  return docs
-    .map((d) => {
-      const vecs = vectors.get(d.id)?.vecs ?? [];
-      return { ...d, score: vecs.length ? Math.max(...vecs.map((v) => dot(q, v))) : 0 };
-    })
+  const rank = new Map([...new Set(picked)].map((n, i) => [n, i]));
+  return pool
+    .map((d, i) => ({ ...d, score: rank.has(i) ? Math.max(0.4, 1 - /** @type {number} */ (rank.get(i)) * 0.08) : 0 }))
     .sort((a, b) => b.score - a.score);
 }

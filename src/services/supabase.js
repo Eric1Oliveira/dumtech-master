@@ -849,6 +849,11 @@ export const supabaseBackend = {
     },
   },
 
+  ai: {
+    status: (orgId) => invokeFunction('ai', { action: 'status', org: orgId }),
+    transcribe: (orgId, input) => invokeFunction('ai', { action: 'transcribe', org: orgId, ...input }),
+    chat: (orgId, input) => invokeFunction('ai', { action: 'chat', org: orgId, ...input }),
+  },
   apps: {
     async list(orgId) {
       const sb = await getClient();

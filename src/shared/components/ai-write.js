@@ -1,9 +1,9 @@
-// Janela "Gerar com IA" (IA local, no navegador): carrega o modelo, escreve o texto AO VIVO (aparece
-// enquanto é gerado), deixa copiar, gerar de novo e editar, e devolve o texto final (ou null).
+// Janela "Gerar com IA" (IA na nuvem, Groq grátis, pela função "ai" do Supabase): escreve o texto, deixa
+// copiar, gerar de novo e editar, e devolve o texto final (ou null). Nada para baixar.
 // Usada no Caderno, propostas, cobrança, Hoje, projeto, cliente e DUM AI.
 
 import { html, setHtml } from '../utils/dom.js';
-import { openDialog, confirmDialog } from './dialog.js';
+import { openDialog } from './dialog.js';
 import { toast, errorMessage } from './feedback.js';
 import { icon } from './icons.js';
 import { cleanAi } from '../../core/ai-prompts.js';
@@ -13,10 +13,10 @@ import { whatsappLink } from '../../core/customers.js';
 
 const ai = () => import('../../modules/workspace/ai.js');
 
-/** Dá para usar a IA neste navegador? (WebGPU e IA local ligada) */
+/** A IA está ligada para esta pessoa? */
 export async function aiReady() {
   const m = await ai();
-  return m.aiLevel() !== 'off' && (await m.gpu()).webgpu;
+  return m.aiLevel() !== 'off';
 }
 
 /**
@@ -38,26 +38,16 @@ export async function sendText(text, phone) {
 }
 
 /**
- * Gera sem janela própria. Devolve null se a pessoa não quis baixar o modelo.
+ * Gera sem janela própria.
  * @param {Msg[]} messages
  * @param {{ schema?: object | null, maxTokens?: number, onStatus?: (text: string, pct: number | null) => void, onToken?: ((text: string) => void) | null }} [o]
  */
 export async function aiRun(messages, { schema = null, maxTokens = 700, onStatus, onToken = null } = {}) {
   const m = await ai();
-  if (m.aiLevel() === 'off') throw new Error('A IA local está desligada (Caderno › IA local).');
-  if (!(await m.gpu()).webgpu) throw new Error('Este navegador não tem WebGPU. Use Chrome ou Edge atualizados num PC com placa de vídeo.');
-  if (!m.accepted('llm')) {
-    const ok = await confirmDialog({
-      title: 'Baixar o modelo de IA?',
-      message: `Na primeira vez o Master baixa um modelo de IA (${m.aiLevel() === 'light' ? 'cerca de 1,4 GB' : 'cerca de 2,4 GB'}). Ele roda aqui no navegador: nada do que você escreve vai para servidor nenhum.`,
-      confirmLabel: 'Baixar e continuar',
-    });
-    if (!ok) return null;
-    m.accept('llm');
-  }
-  await m.minutesModel.load((text, pct) => onStatus?.(text, pct));
+  if (m.aiLevel() === 'off') throw new Error('A IA está desligada (Caderno › IA).');
+  await m.minutesModel.load();
   onStatus?.('Escrevendo…', null);
-  return cleanAi(await m.minutesModel.chat(messages, schema, maxTokens, onToken));
+  return cleanAi(await m.minutesModel.chat(messages, schema, maxTokens, onToken, (text) => onStatus?.(text, null)));
 }
 
 /**
@@ -72,7 +62,7 @@ export async function aiWrite(messages, { title, useLabel = 'Usar este texto', m
   let declined = false;
   const done = openDialog({
     title,
-    description: 'IA local: roda no seu computador. Revise antes de usar.',
+    description: 'Escrito pela IA. Revise antes de usar.',
     wide: true,
     body: html`<div class="aiw">
       <div class="aiw__bar">

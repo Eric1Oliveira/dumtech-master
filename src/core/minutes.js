@@ -1,11 +1,11 @@
-// Reuniões: transcrição (trechos com tempo e quem falou), ata por regras e o que o modelo local
-// (WebLLM) recebe e devolve. Tudo puro — testado em tests/core.test.js. Nada sai do navegador.
+// Reuniões: transcrição (trechos com tempo e quem falou), ata por regras e o que a IA (Groq, pela função
+// "ai" do Supabase) recebe e devolve. Tudo puro — testado em tests/core.test.js.
 
 import { makeBlock, plainRuns } from './blocks.js';
 
 /** @typedef {{ s: number | null, e?: number | null, who: string | null, text: string }} Segment */
 /** @typedef {{ title: string, who: string | null, due: string | null }} MinutesTask */
-/** @typedef {{ summary: string[], decisions: string[], tasks: MinutesTask[] }} Minutes */
+/** @typedef {{ summary: string[], decisions: string[], tasks: MinutesTask[], open?: string[] }} Minutes   open = pendências e dúvidas em aberto */
 /** @typedef {{ userId: string, name: string, email?: string }} Member */
 
 /** Tira acentos e caixa. @param {string} text */
@@ -308,14 +308,16 @@ function dedupeTasks(list) {
 
 /** Junta as partes (um pedaço da transcrição por vez) sem repetir. @param {Minutes[]} parts @returns {Minutes} */
 export function mergeMinutes(parts) {
+  const open = dedupe(parts.flatMap((p) => p.open ?? []));
   return {
     summary: dedupe(parts.flatMap((p) => p.summary)),
     decisions: dedupe(parts.flatMap((p) => p.decisions)),
     tasks: dedupeTasks(parts.flatMap((p) => p.tasks)),
+    ...(open.length ? { open } : {}),
   };
 }
 
-/** Formato que o modelo local precisa devolver (JSON com esquema). */
+/** Formato que a IA devolve (JSON). */
 export const MINUTES_SCHEMA = {
   type: 'object',
   properties: {
@@ -329,28 +331,42 @@ export const MINUTES_SCHEMA = {
         required: ['acao', 'responsavel', 'prazo'],
       },
     },
+    pendencias: { type: 'array', items: { type: 'string' } },
   },
-  required: ['resumo', 'decisoes', 'tarefas'],
+  required: ['resumo', 'decisoes', 'tarefas', 'pendencias'],
 };
 
-export const MINUTES_SYSTEM =
-  'Você é secretário de reuniões de uma pequena empresa de tecnologia no Brasil. Leia o trecho da transcrição e devolva SOMENTE JSON. ' +
-  'resumo: de 2 a 5 frases curtas com o que foi tratado (fatos, números, nomes). decisoes: o que foi decidido ou combinado (vazio se nada). ' +
-  'tarefas: cada compromisso concreto. Em "acao" vai O QUE será feito (verbo no infinitivo, ex.: "Fazer o layout do site") — nunca o nome da pessoa; ' +
-  'em "responsavel" vai QUEM faz (nome citado, ou "" se ninguém foi citado); em "prazo" vai QUANDO, como foi dito (ex.: "sexta", "dia 28", "amanhã") ou "". ' +
-  'Exemplo: "A Bia vai fazer o layout até sexta" vira {"acao": "Fazer o layout", "responsavel": "Bia", "prazo": "sexta"}. ' +
-  'Não invente nada que não esteja no texto. Escreva em português do Brasil.';
+export const MINUTES_SYSTEM = [
+  'Você é o secretário de reuniões da DUMTech, empresa brasileira que faz sites e sistemas para clientes. Escreva a ata a partir da transcrição.',
+  'A transcrição vem de reconhecimento de voz e pode ter palavras e nomes errados: corrija pelo contexto, usando os nomes da equipe e dos participantes informados.',
+  'Responda SOMENTE um JSON com estas chaves:',
+  '- "resumo": de 3 a 6 frases objetivas sobre o que foi tratado, com os fatos concretos (cliente, projeto, números, valores, datas). Nada de frases vagas como "foi discutido o projeto".',
+  '- "decisoes": o que ficou decidido ou combinado, uma frase cada ([] se nada foi decidido).',
+  '- "tarefas": cada compromisso concreto, como {"acao", "responsavel", "prazo"}. "acao" começa com verbo no infinitivo e diz O QUE fazer, com o objeto (ex.: "Enviar a proposta revisada para a Padaria Sol"), nunca o nome da pessoa. "responsavel" é QUEM faz (nome como foi dito, ou "" se ninguém assumiu). "prazo" é QUANDO, como foi dito ("sexta", "dia 28", "amanhã", "semana que vem") ou "".',
+  '- "pendencias": perguntas que ficaram sem resposta, riscos e assuntos que ficaram para depois ([] se nada).',
+  'Exemplo: "A Bia vai fazer o layout até sexta" vira {"acao": "Fazer o layout", "responsavel": "Bia", "prazo": "sexta"}.',
+  'Regras: não invente nada que não esteja na transcrição; junte tarefas repetidas; ignore cumprimentos e conversa fora do assunto; escreva em português do Brasil.',
+].join('\n');
 
 /**
- * @param {string} chunk @param {{ title: string, date: string, team: string[], part: number, parts: number }} ctx
+ * @param {string} chunk @param {{ title: string, date: string, team: string[], participants?: string[], part: number, parts: number }} ctx
  */
-export const minutesPrompt = (chunk, { title, date, team, part, parts }) =>
-  `Reunião: ${title} (${date}). Equipe da empresa: ${team.join(', ') || 'não informada'}.` +
-  `${parts > 1 ? ` Trecho ${part} de ${parts}.` : ''}\n\nTranscrição:\n${chunk}`;
+export const minutesPrompt = (chunk, { title, date, team, participants = [], part, parts }) =>
+  `Reunião: ${title || 'sem título'}. Data: ${date}.\nEquipe da DUMTech: ${team.join(', ') || 'não informada'}.` +
+  `${participants.length ? `\nParticipantes: ${participants.join(', ')}.` : ''}` +
+  `${parts > 1 ? `\nEste é o trecho ${part} de ${parts} da mesma reunião: registre só o que aparece nele.` : ''}\n\nTranscrição ("Nome: fala"):\n${chunk}`;
 
-/** Resumo final quando há muitos itens (vários trechos). @param {string[]} bullets */
-export const condensePrompt = (bullets) =>
-  `Junte estes pontos de uma mesma reunião em no máximo 6 frases curtas, sem repetir e sem inventar. Devolva JSON {"resumo": [...], "decisoes": [], "tarefas": []}.\n\n${bullets.map((b) => `- ${b}`).join('\n')}`;
+/** Reunião longa: junta as partes numa ata só (sem repetir, tarefas iguais juntas). @param {Minutes} merged */
+export const finalizePrompt = (merged) =>
+  'Estas são as notas das várias partes da MESMA reunião, em JSON. Junte tudo numa ata só, no mesmo formato JSON: ' +
+  'resumo de 4 a 7 frases sem repetir, decisões sem repetir, tarefas sem duplicar (junte as iguais e mantenha responsável e prazo) ' +
+  'e as pendências que continuam em aberto. Não invente nada.\n\n' +
+  JSON.stringify({
+    resumo: merged.summary,
+    decisoes: merged.decisions,
+    tarefas: merged.tasks.map((t) => ({ acao: t.title, responsavel: t.who ?? '', prazo: t.due ?? '' })),
+    pendencias: merged.open ?? [],
+  });
 
 /**
  * Resposta do modelo → Minutes (tolerante: tira <think>, cercas de código e lixo em volta do JSON).
@@ -375,7 +391,8 @@ export function parseLlmMinutes(text, { members, todayKey }) {
     })
     // Modelo pequeno às vezes põe o nome no lugar da ação: isso não é tarefa.
     .filter((/** @type {MinutesTask} */ t) => t.title.length > 3 && t.title.trim().includes(' ') && !people.has(fold(t.title)) && fold(t.title) !== fold(t.who ?? ''));
-  return { summary: list(data.resumo), decisions: list(data.decisoes), tasks: dedupeTasks(tasks) };
+  const open = list(data.pendencias);
+  return { summary: list(data.resumo), decisions: list(data.decisoes), tasks: dedupeTasks(tasks), ...(open.length ? { open } : {}) };
 }
 
 /**
@@ -386,7 +403,7 @@ export function parseLlmMinutes(text, { members, todayKey }) {
 export function minutesToBlocks(minutes, { participants, engine }) {
   const blocks = [
     makeBlock('callout', plainRuns(engine === 'ai'
-      ? 'Ata montada pela IA local a partir da transcrição. Revise antes de mandar para alguém.'
+      ? 'Ata montada pela IA a partir da transcrição. Revise antes de mandar para alguém.'
       : 'Ata montada por regras a partir da transcrição. Revise e complete o que faltar.'), { tone: 'info' }),
   ];
   if (participants.length) blocks.push(makeBlock('p', [{ t: 'Participantes: ', b: 1 }, { t: participants.join(', ') }]));
@@ -400,6 +417,10 @@ export function minutesToBlocks(minutes, { participants, engine }) {
     const extra = t.taskId ? { taskId: t.taskId } : {};
     const suffix = !t.taskId && (t.who || t.due) ? ` — ${[t.who, t.due ? `até ${t.due.split('-').reverse().slice(0, 2).join('/')}` : ''].filter(Boolean).join(', ')}` : '';
     blocks.push(makeBlock('todo', plainRuns(`${t.title}${suffix}`), extra));
+  }
+  if (minutes.open?.length) {
+    blocks.push(makeBlock('h2', plainRuns('Pendências e dúvidas')));
+    for (const o of minutes.open) blocks.push(makeBlock('ul', plainRuns(o)));
   }
   return blocks;
 }

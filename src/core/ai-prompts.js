@@ -1,4 +1,4 @@
-// Pedidos (prompts) da IA local para escrever: Caderno (perguntar, reescrever, rascunho), proposta,
+// Pedidos (prompts) da IA (Groq, pela função "ai") para escrever: Caderno (perguntar, reescrever, rascunho), proposta,
 // mensagem de cobrança, resumo da semana e "explicar" do DUM AI. Os números vêm sempre do sistema;
 // a IA só escreve o texto em volta. Tudo puro — testado em tests/core.test.js.
 

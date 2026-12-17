@@ -1,18 +1,18 @@
 // Painel da reunião (página do tipo "meeting"): gravar (microfone e, se quiser, a aba do Meet/Zoom),
-// enviar áudio ou colar a transcrição; o Whisper local transcreve enquanto grava. "Montar ata" usa o
-// modelo local (ou regras) e abre a revisão: só depois de confirmar as tarefas viram tarefas de verdade.
+// enviar áudio ou colar a transcrição; o Whisper (na nuvem, Groq grátis) transcreve enquanto grava. "Montar ata"
+// usa a IA (ou regras) e abre a revisão: só depois de confirmar as tarefas viram tarefas de verdade.
 
 import { html, setHtml } from '../../shared/utils/dom.js';
 import { formatDate } from '../../shared/utils/format.js';
 import { today } from '../../core/validate.js';
 import {
   parseTranscriptText, cleanSegments, transcriptText, formatClock, extractMinutes, mergeMinutes, chunkTranscript,
-  minutesPrompt, condensePrompt, parseLlmMinutes, minutesToBlocks, matchMember, MINUTES_SCHEMA, MINUTES_SYSTEM, fold,
+  minutesPrompt, finalizePrompt, parseLlmMinutes, minutesToBlocks, matchMember, MINUTES_SCHEMA, MINUTES_SYSTEM, fold,
 } from '../../core/minutes.js';
 import { openDialog, confirmDialog } from '../../shared/components/dialog.js';
 import { toast, toastError, errorMessage } from '../../shared/components/feedback.js';
 import { icon } from '../../shared/components/icons.js';
-import { aiLevel, gpu, accepted, accept, transcriber, minutesModel } from './ai.js';
+import { aiLevel, aiOn, transcriber, minutesModel } from './ai.js';
 import { startRecording, decodeAudioFile, findCallDevice, isOpera } from './recorder.js';
 
 /** @typedef {import('../../services/data.js').Meeting} Meeting */
@@ -128,22 +128,9 @@ export function mountMeeting(slot, opts) {
     draw();
   };
 
-  /** Pergunta (uma vez) antes de baixar o Whisper. */
-  async function okToDownloadWhisper() {
-    if (aiLevel() === 'off') {
-      toast('A IA local está desligada. Ligue em Caderno › IA local ou cole a transcrição.', 'info');
-      return false;
-    }
-    if (accepted('whisper')) return true;
-    const g = await gpu();
-    const size = !g.webgpu ? 'cerca de 80 MB' : aiLevel() === 'light' ? 'cerca de 250 MB' : 'cerca de 600 MB';
-    const ok = await confirmDialog({
-      title: 'Baixar o modelo de transcrição?',
-      message: `Na primeira vez o Caderno baixa o Whisper (${size}). Ele fica guardado neste navegador e roda aqui: o áudio da reunião não vai para nenhum servidor.${g.webgpu ? '' : ' Este navegador não tem WebGPU: a transcrição vai ser mais lenta.'}`,
-      confirmLabel: 'Baixar e continuar',
-    });
-    if (ok) accept('whisper');
-    return ok;
+  /** A IA está ligada? (sem ela: colar a transcrição) */
+  async function canTranscribe() {
+    return aiOn();
   }
 
   /** Fila de transcrição (um pedaço por vez, enquanto grava). */
@@ -152,13 +139,16 @@ export function mountMeeting(slot, opts) {
     busy = true;
     draw();
     try {
-      await transcriber.load((text, p) => setStatus(text, p));
+      await transcriber.load();
+      // Nomes da equipe, dos participantes e o título ajudam o Whisper a acertar nomes próprios.
+      transcriber.setHint(`Reunião da DUMTech: ${opts.title()}. Participantes: ${[...new Set([...meeting.participants, ...opts.members.map((m) => m.name)])].join(', ')}.`);
       status = '';
       pct = null;
       while (queue.length) {
         const job = /** @type {typeof queue[number]} */ (queue.shift());
         draw();
-        const segs = await transcriber.run(job.audio, job.offset, job.who);
+        const segs = await transcriber.run(job.audio, job.offset, job.who, (text) => setStatus(text));
+        if (status.startsWith('Limite')) status = '';
         transcribed += 1;
         meeting.transcript = cleanSegments([...meeting.transcript, ...segs].sort((a, b) => (a.s ?? 0) - (b.s ?? 0)));
         persist();
@@ -182,7 +172,7 @@ export function mountMeeting(slot, opts) {
 
   /** @param {boolean} withCall */
   async function record(withCall) {
-    if (!(await okToDownloadWhisper())) return;
+    if (!(await canTranscribe())) return;
     /** @type {'tab' | { deviceId: string } | null} */
     let call = null;
     if (withCall) {
@@ -254,7 +244,7 @@ export function mountMeeting(slot, opts) {
 
   /** @param {File} file */
   async function upload(file) {
-    if (!(await okToDownloadWhisper())) return;
+    if (!(await canTranscribe())) return;
     try {
       setStatus('Lendo o áudio…');
       const { chunks, durationS } = await decodeAudioFile(file);
@@ -293,7 +283,7 @@ export function mountMeeting(slot, opts) {
     });
   }
 
-  /** Monta a ata (IA local ou regras) e abre a revisão. */
+  /** Monta a ata (IA ou regras) e abre a revisão. */
   async function build() {
     if (!meeting.transcript.length) return toast('Grave, envie o áudio ou cole a transcrição primeiro.', 'info');
     building = true;
@@ -304,44 +294,34 @@ export function mountMeeting(slot, opts) {
     /** @type {'ai' | 'rules'} */
     let engine = 'rules';
     try {
-      const g = await gpu();
-      if (aiLevel() !== 'off' && g.webgpu) {
-        let ok = accepted('llm');
-        if (!ok) {
-          ok = await confirmDialog({
-            title: 'Baixar o modelo da ata?',
-            message: `Na primeira vez o Caderno baixa um modelo de IA (${aiLevel() === 'light' ? 'cerca de 1,4 GB' : 'cerca de 2,4 GB'}). Ele roda aqui no navegador: a conversa não vai para nenhum servidor. Sem baixar, a ata sai por regras.`,
-            confirmLabel: 'Baixar e montar',
-          });
-          if (ok) accept('llm');
-        }
-        if (ok) {
-          try {
-            await minutesModel.load((text, p) => setStatus(text, p));
-            const chunks = chunkTranscript(meeting.transcript, 6000);
-            const team = [...new Set([...opts.members.map((m) => m.name), ...meeting.participants])];
-            /** @type {Minutes[]} */
-            const parts = [];
-            for (let i = 0; i < chunks.length; i += 1) {
-              setStatus(`Montando a ata: parte ${i + 1} de ${chunks.length}…`, i / chunks.length);
-              const text = await minutesModel.chat([
-                { role: 'system', content: MINUTES_SYSTEM },
-                { role: 'user', content: minutesPrompt(chunks[i], { title: opts.title(), date: formatDate(meeting.date), team, part: i + 1, parts: chunks.length }) },
-              ], MINUTES_SCHEMA);
-              parts.push(parseLlmMinutes(text, ctx));
-            }
-            minutes = mergeMinutes(parts);
-            if (minutes.summary.length > 7) {
-              setStatus('Juntando o resumo…', 0.95);
-              const joined = parseLlmMinutes(await minutesModel.chat([{ role: 'system', content: MINUTES_SYSTEM }, { role: 'user', content: condensePrompt(minutes.summary) }], MINUTES_SCHEMA), ctx);
-              if (joined.summary.length) minutes.summary = joined.summary;
-            }
-            // Modelo pequeno às vezes não acha as tarefas: as regras completam.
-            if (!minutes.tasks.length) minutes.tasks = extractMinutes(meeting.transcript, ctx).tasks;
-            engine = 'ai';
-          } catch (error) {
-            toast(`A IA local não conseguiu (${errorMessage(error)}). Montei por regras.`, 'info');
+      if (aiLevel() !== 'off') {
+        try {
+          await minutesModel.load();
+          // Quem falou com nome ("me" vira o seu nome): a IA atribui as tarefas certo.
+          const named = meeting.transcript.map((s) => ({ ...s, who: s.who ? speaker(s.who) : null }));
+          const chunks = chunkTranscript(named, 40000);
+          const team = [...new Set(opts.members.map((m) => m.name))];
+          const wait = (/** @type {string} */ text) => setStatus(text);
+          /** @type {Minutes[]} */
+          const parts = [];
+          for (let i = 0; i < chunks.length; i += 1) {
+            setStatus(chunks.length > 1 ? `Montando a ata: parte ${i + 1} de ${chunks.length}…` : 'Montando a ata…', chunks.length > 1 ? i / chunks.length : null);
+            const text = await minutesModel.chat([
+              { role: 'system', content: MINUTES_SYSTEM },
+              { role: 'user', content: minutesPrompt(chunks[i], { title: opts.title(), date: formatDate(meeting.date), team, participants: meeting.participants, part: i + 1, parts: chunks.length }) },
+            ], MINUTES_SCHEMA, 2500, null, wait);
+            parts.push(parseLlmMinutes(text, ctx));
           }
+          minutes = mergeMinutes(parts);
+          if (parts.length > 1) {
+            setStatus('Juntando as partes numa ata só…', 0.95);
+            const joined = parseLlmMinutes(await minutesModel.chat([{ role: 'system', content: MINUTES_SYSTEM }, { role: 'user', content: finalizePrompt(minutes) }], MINUTES_SCHEMA, 2500, null, wait), ctx);
+            if (joined.summary.length) minutes = joined;
+          }
+          if (!minutes.tasks.length) minutes.tasks = extractMinutes(meeting.transcript, ctx).tasks;
+          engine = 'ai';
+        } catch (error) {
+          toast(`A IA não conseguiu montar a ata (${errorMessage(error)}). Montei por regras.`, 'info');
         }
       }
       minutes ??= extractMinutes(meeting.transcript, ctx);
@@ -373,11 +353,12 @@ export function mountMeeting(slot, opts) {
         <button type="button" class="icon-btn icon-btn--sm" data-mr="del" data-i="${i}" aria-label="Tirar tarefa">${icon('x')}</button>
       </div>`;
     const done = openDialog({
-      title: engine === 'ai' ? 'Ata montada pela IA local' : 'Ata montada por regras',
+      title: engine === 'ai' ? 'Ata montada pela IA' : 'Ata montada por regras',
       description: 'Revise. As tarefas com alguém da equipe viram tarefas de verdade (aparecem no Hoje da pessoa).',
       wide: true,
       body: html`<label class="field"><span class="field__label">Resumo (uma frase por linha)</span><textarea class="input" name="summary" rows="5">${minutes.summary.join('\n')}</textarea></label>
         <label class="field"><span class="field__label">Decisões (uma por linha)</span><textarea class="input" name="decisions" rows="3">${minutes.decisions.join('\n')}</textarea></label>
+        <label class="field"><span class="field__label">Pendências e dúvidas (uma por linha)</span><textarea class="input" name="open" rows="3">${(minutes.open ?? []).join('\n')}</textarea></label>
         <div class="field"><span class="field__label">Quem faz o quê</span>
           <div class="mr-tasks" data-mr-list>${rows.map(rowHtml)}</div>
           <button type="button" class="btn btn--ghost btn--sm mr-add" data-mr="add">${icon('plus')}<span>Adicionar tarefa</span></button></div>
@@ -408,7 +389,7 @@ export function mountMeeting(slot, opts) {
           if (member && opts.canTasks) task.taskId = await opts.createTask({ title, assigneeId: member.userId, dueDate: due, productId });
           tasks.push(task);
         }
-        const blocks = minutesToBlocks({ summary: lines('summary'), decisions: lines('decisions'), tasks }, { participants: meeting.participants, engine });
+        const blocks = minutesToBlocks({ summary: lines('summary'), decisions: lines('decisions'), tasks, open: lines('open') }, { participants: meeting.participants, engine });
         opts.applyMinutes(blocks, /** @type {'append' | 'replace'} */ (String(form.get('mode') ?? 'append')));
       },
     });

@@ -1,5 +1,5 @@
 // Caderno (#/workspace) — o "Notion" da DUMTech: Projetos, Tarefas, Reuniões e Documentos, páginas em
-// árvore com editor de blocos, reuniões com transcrição e ata no navegador (IA local), tarefas de verdade,
+// árvore com editor de blocos, reuniões com transcrição e ata pela IA (Groq, grátis), tarefas de verdade,
 // favoritos, lixeira, histórico e arquivos. Ícones de linha com cor, nada de emoji.
 // Rotas: #/workspace · /projetos · /tarefas · /reunioes · /documentos · /<id> · /arquivos · /lixeira
 
@@ -20,13 +20,14 @@ import { togglePopover } from '../../shared/components/popover.js';
 import { createEditor } from './editor.js';
 import { mountMeeting } from './meeting.js';
 import { newPage } from './new-page.js';
-import { AI_LEVELS, aiLevel, setAiLevel, gpu, clearModels, storageUsed, downloadAll } from './ai.js';
+import { AI_LEVELS, aiLevel, setAiLevel, aiStatus, clearModels, storageUsed, minutesModel } from './ai.js';
 import { renderProjects, renderTasks, renderMeetings, renderDocs, pageIconHtml } from './views.js';
 import { aiWrite, aiRun } from '../../shared/components/ai-write.js';
 import { REWRITE, rewriteMessages, draftMessages, pageMessages, scorePages, askMessages } from '../../core/ai-prompts.js';
 import { textToBlocks } from '../../core/blocks.js';
 import { PAGE_ICONS, ICON_COLORS, COLOR_LABEL, PROJECT_STATUS, DOC_TYPES, normalizeProps, pageIconName, progressOf } from '../../core/notebook.js';
-import { renderGoals, renderGoal, isGoal, newGoal, projectLabel } from './goals.js';
+import { renderGoals, isGoal, newGoal, projectLabel } from './goals.js';
+import { renderGoal } from './goal-page.js';
 import { goalRows } from './goal-rows.js';
 import { summarizeGoals } from '../../core/goals.js';
 
@@ -86,7 +87,7 @@ export async function render(ctx) {
         <div class="cad-nav__foot">
           <a class="cad-link ${view === 'files' ? 'is-active' : ''}" href="#/workspace/arquivos">${icon('paperclip')}<span>Arquivos</span></a>
           <a class="cad-link ${view === 'trash' ? 'is-active' : ''}" href="#/workspace/lixeira">${icon('trash')}<span>Lixeira</span><small data-trash-count></small></a>
-          <button type="button" class="cad-link" data-action="ai-settings">${icon('zap')}<span>IA local</span><small>${AI_LEVELS.find((l) => l.key === aiLevel())?.label ?? ''}</small></button>
+          <button type="button" class="cad-link" data-action="ai-settings">${icon('zap')}<span>IA</span><small>${AI_LEVELS.find((l) => l.key === aiLevel())?.label ?? ''}</small></button>
         </div>
       </aside>
       <div class="cad-main" data-main><div class="skeleton"></div></div>
@@ -288,7 +289,7 @@ export async function render(ctx) {
     let answer = null;
     await openDialog({
       title: 'Perguntar ao Caderno',
-      description: 'A IA local acha as páginas e atas ligadas à pergunta, mesmo escritas com outras palavras, e responde com as fontes.',
+      description: 'A IA acha as páginas e atas ligadas à pergunta, mesmo escritas com outras palavras, e responde com as fontes.',
       body: html`<label class="field"><span class="field__label">Pergunta</span><input class="input" name="q" required maxlength="300" placeholder="Ex.: o que ficou combinado com a Padaria Sol?" autocomplete="off"></label>
         <p class="field__hint" data-ask-status aria-live="polite"></p>`,
       submitLabel: 'Perguntar',
@@ -510,30 +511,35 @@ export async function render(ctx) {
     }, { signal });
   }
 
-  // IA local (ajustes deste computador) --------------------------------------------------------
+  // IA (ligar/desligar, testar, apagar modelos antigos) --------------------------------------------------------
   async function aiSettings() {
-    const g = await gpu();
     const used = await storageUsed();
     const current = aiLevel();
+    const st = current === 'off' ? null : await aiStatus(true);
     await openDialog({
-      title: 'IA local do Caderno',
-      description: 'Transcrição e ata rodam neste computador. Nada da reunião vai para servidor nenhum.',
-      body: html`<div class="choice-row" role="radiogroup" aria-label="Nível da IA local">
+      title: 'IA do Master',
+      description: 'Transcreve reuniões e ditados, monta a ata e escreve textos. Roda na nuvem pelo Groq (plano grátis): nada para baixar e nada pesado no seu computador. O Groq não guarda nem treina com o que recebe.',
+      body: html`<div class="choice-row" role="radiogroup" aria-label="IA">
           ${AI_LEVELS.map((l) => html`<label class="choice"><input type="radio" name="level" value="${l.key}" ${l.key === current ? html`checked` : ''}><span><strong>${l.label}</strong><small>${l.hint}</small></span></label>`)}
         </div>
+        ${st
+          ? html`<p class="notice ${st.ok ? 'notice--ok' : 'notice--warn'}">${st.ok
+              ? html`<strong>IA pronta.</strong> Transcrição: ${st.audio} · escrita: ${st.chat}.`
+              : html`<strong>A IA não está respondendo.</strong> ${st.message}`}</p>`
+          : ''}
         <dl class="facts facts--stack">
-          <div><dt>Placa de vídeo (WebGPU)</dt><dd>${g.webgpu ? `disponível${g.f16 ? ' (meia precisão)' : ''}` : 'não disponível: transcrição mais lenta e ata por regras'}</dd></div>
           <div><dt>Espaço usado pelo site</dt><dd>${used ? formatBytes(used) : '—'}</dd></div>
         </dl>
         <div class="ai-dl-row">
-          <button type="button" class="btn btn--ghost btn--sm" data-ai-download>${icon('download')}<span>Baixar tudo agora</span></button>
-          <button type="button" class="btn btn--ghost btn--sm" data-ai-clear>${icon('trash')}<span>Apagar modelos</span></button>
+          <button type="button" class="btn btn--ghost btn--sm" data-ai-test>${icon('zap')}<span>Testar a IA</span></button>
+          <button type="button" class="btn btn--ghost btn--sm" data-ai-clear>${icon('trash')}<span>Apagar modelos antigos</span></button>
         </div>
         <p class="ai-dl-status" data-ai-dl-status hidden></p>`,
       submitLabel: 'Salvar',
       onSubmit: (form) => {
-        setAiLevel(/** @type {any} */ (String(form.get('level') ?? 'full')));
-        toast('IA local ajustada.', 'success');
+        setAiLevel(String(form.get('level') ?? 'on') === 'off' ? 'off' : 'on');
+        toast('IA ajustada.', 'success');
+        drawTree();
       },
     });
   }
@@ -541,34 +547,32 @@ export async function render(ctx) {
     if (!/** @type {HTMLElement} */ (e.target).closest?.('[data-ai-clear]')) return;
     try {
       await clearModels();
-      toast('Modelos apagados. Na próxima vez eles são baixados de novo.', 'success');
+      toast('Modelos antigos apagados. A IA nova não precisa deles.', 'success');
     } catch (error) {
       toastError(error);
     }
   }, { signal });
 
   document.addEventListener('click', async (e) => {
-    const btn = /** @type {HTMLElement} */ (e.target).closest?.('[data-ai-download]');
+    const btn = /** @type {HTMLButtonElement | null} */ (/** @type {HTMLElement} */ (e.target).closest?.('[data-ai-test]'));
     if (!btn) return;
     /** @type {HTMLElement | null} */
     const status = document.querySelector('[data-ai-dl-status]');
-    /** @type {HTMLButtonElement | null} */
-    const btnEl = /** @type {HTMLButtonElement} */ (btn);
-    btnEl.disabled = true;
-    const report = (/** @type {string} */ text) => {
+    const say = (/** @type {string} */ text) => {
       if (!status) return;
       status.hidden = false;
       status.textContent = text;
     };
+    btn.disabled = true;
+    say('Testando…');
+    const t0 = performance.now();
     try {
-      await downloadAll(report);
-      toast('Modelos prontos. A IA já está disponível.', 'success');
-      if (status) { status.hidden = true; status.textContent = ''; }
+      const reply = await minutesModel.chat([{ role: 'user', content: 'Responda só com a palavra: pronto' }], null, 10, null, say);
+      say(`A IA respondeu "${reply.trim().slice(0, 40)}" em ${((performance.now() - t0) / 1000).toFixed(1).replace('.', ',')} s.`);
     } catch (error) {
-      toastError(error);
-      if (status) { status.hidden = true; }
+      say(`Não respondeu: ${/** @type {Error} */ (error).message}`);
     } finally {
-      btnEl.disabled = false;
+      btn.disabled = false;
     }
   }, { signal });
 

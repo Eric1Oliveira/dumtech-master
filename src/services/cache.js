@@ -23,7 +23,7 @@ const CACHED = new Set([
 const FRESH_READS = new Set([
   'auth.getUser', 'auth.onChange', 'auth.hasStoredSession', 'notifications.subscribe', 'pages.get', 'pages.versions', 'pages.version', 'pages.search',
   'notifications.list', 'vault.open', 'vault.openShared', 'vault.exportAll', 'vault.sharesOf', 'apps.snapshot', 'apps.detail',
-  'apps.refOf', 'health.info', 'invites.preview', 'backups.get',
+  'apps.refOf', 'health.info', 'invites.preview', 'backups.get', 'ai.status', 'ai.transcribe', 'ai.chat',
 ]);
 
 /**

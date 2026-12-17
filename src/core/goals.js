@@ -13,9 +13,12 @@
  * @property {string} [answer]          dúvida: a conclusão
  * @property {string | null} [chosen]   decisão: o caminho escolhido (id do ponto seguinte)
  * @property {string | null} [ownerId]  decisão/dúvida: quem resolve (na atividade, o responsável é o da tarefa)
+ * @property {number} [x]               posição no mapa (canto superior esquerdo); sem ela, a arrumação automática decide
+ * @property {number} [y]
  * @property {string} at                criado em (ISO)
  */
-/** @typedef {{ done: string, ownerId: string | null, points: Point[], links: [string, string][] }} Goal */
+/** @typedef {{ x: number, y: number }} XY */
+/** @typedef {{ done: string, ownerId: string | null, points: Point[], links: [string, string][], anchors: { start?: XY, end?: XY } }} Goal */
 /** @typedef {{ status: string, title: string, dueDate: string | null, assigneeId?: string | null }} TaskLike */
 
 export const START = 'start';
@@ -27,13 +30,17 @@ export function normalizeGoal(raw) {
   const points = Array.isArray(raw?.points) ? raw.points.filter((p) => p && typeof p.id === 'string' && KIND_LABEL[p.kind]) : [];
   const ids = new Set([START, ...points.map((p) => p.id)]);
   const links = Array.isArray(raw?.links) ? raw.links.filter((l) => Array.isArray(l) && ids.has(l[0]) && ids.has(l[1]) && l[0] !== l[1]) : [];
-  return { done: typeof raw?.done === 'string' ? raw.done : '', ownerId: typeof raw?.ownerId === 'string' ? raw.ownerId : null, points, links: /** @type {[string, string][]} */ (links) };
+  const xy = (/** @type {any} */ v) => (v && Number.isFinite(v.x) && Number.isFinite(v.y) ? { x: v.x, y: v.y } : undefined);
+  const anchors = { start: xy(raw?.anchors?.start), end: xy(raw?.anchors?.end) };
+  return { done: typeof raw?.done === 'string' ? raw.done : '', ownerId: typeof raw?.ownerId === 'string' ? raw.ownerId : null, points, links: /** @type {[string, string][]} */ (links), anchors };
 }
 
 export const newId = () => (globalThis.crypto?.randomUUID?.() ?? `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`);
 
 const childrenOf = (/** @type {Goal} */ g, /** @type {string} */ id) => g.links.filter((l) => l[0] === id).map((l) => l[1]);
 const parentsOf = (/** @type {Goal} */ g, /** @type {string} */ id) => g.links.filter((l) => l[1] === id).map((l) => l[0]);
+/** Pontos soltos (ninguém antes): saem do Início. @param {Goal} g */
+export const loosePoints = (g) => g.points.filter((p) => !g.links.some((l) => l[1] === p.id)).map((p) => p.id);
 
 /** Todos os pontos que vêm antes (para não fechar um ciclo). @param {Goal} g @param {string} id */
 export function ancestors(g, id) {
@@ -61,7 +68,7 @@ export function goalState(g, tasks, todayKey) {
   while (queue.length) {
     const id = /** @type {string} */ (queue.shift());
     const p = byId.get(id);
-    const next = p?.kind === 'decision' && isDone(p) ? [/** @type {string} */ (p.chosen)] : childrenOf(g, id);
+    const next = p?.kind === 'decision' && isDone(p) ? [/** @type {string} */ (p.chosen)] : id === START ? [...childrenOf(g, id), ...loosePoints(g)] : childrenOf(g, id);
     for (const c of next) if (!active.has(c) && byId.has(c)) (active.add(c), queue.push(c));
   }
   const done = new Set(g.points.filter(isDone).map((p) => p.id));
@@ -185,8 +192,154 @@ export function removePoint(g, id) {
   return { ...g, points, links };
 }
 
+/** Desfaz a ligação a → b (se era o caminho escolhido da decisão, ela volta a ficar aberta). @param {Goal} g @param {string} a @param {string} b */
+export function unlink(g, a, b) {
+  const links = g.links.filter((l) => !(l[0] === a && l[1] === b));
+  const points = g.points.map((p) => (p.id === a && p.chosen === b ? { ...p, chosen: null } : p));
+  return { ...g, points, links };
+}
+
 /** @param {Goal} g @param {string} id @param {Partial<Point>} changes */
 export const updatePoint = (g, id, changes) => ({ ...g, points: g.points.map((p) => (p.id === id ? { ...p, ...changes } : p)) });
+
+/** Tira vários pontos de uma vez (cada um religa quem vinha antes a quem vinha depois). @param {Goal} g @param {Iterable<string>} ids */
+export const removePoints = (g, ids) => [...ids].reduce((acc, id) => removePoint(acc, id), g);
+
+/** Todos os pontos que vêm depois de `id`. @param {Goal} g @param {string} id */
+export function descendants(g, id) {
+  const seen = new Set();
+  const stack = [id];
+  while (stack.length) for (const c of childrenOf(g, /** @type {string} */ (stack.pop()))) if (!seen.has(c)) (seen.add(c), stack.push(c));
+  return seen;
+}
+
+/**
+ * Põe `point` no meio da ligação a → b. As ligações implícitas também valem: Início → ponto solto
+ * (o novo fica solto e vem antes dele) e fim de caminho → Chegada (o novo vira o fim).
+ * @param {Goal} g @param {string} a @param {string} b @param {Point} point
+ */
+export function insertOnLink(g, a, b, point) {
+  const points = [...g.points.map((p) => (p.id === a && p.chosen === b ? { ...p, chosen: point.id } : p)), point];
+  if (b === END) return { ...g, points, links: [...g.links, [a, point.id]] };
+  const stored = g.links.some((l) => l[0] === a && l[1] === b);
+  const links = g.links.filter((l) => !(l[0] === a && l[1] === b));
+  if (stored || a !== START) links.push([a, point.id]);
+  links.push([point.id, b]);
+  return { ...g, points, links: /** @type {[string, string][]} */ (links) };
+}
+
+/**
+ * Troca o tipo do ponto. A atividade perde a tarefa ao virar outra coisa (a tela apaga a tarefa e
+ * guarda para desfazer); decisão e dúvida começam em aberto.
+ * @param {Goal} g @param {string} id @param {PointKind} kind
+ */
+export function setKind(g, id, kind) {
+  return {
+    ...g,
+    points: g.points.map((p) => {
+      if (p.id !== id || p.kind === kind) return p;
+      const { id: pid, title, at, x, y, ownerId } = p;
+      return { id: pid, title, at, x, y, ownerId, kind, ...(kind === 'step' ? { taskId: null } : kind === 'decision' ? { chosen: null } : { answer: '' }) };
+    }),
+  };
+}
+
+/**
+ * O que muda nas tarefas entre duas versões da meta (criar, apagar, desfazer, trocar tipo):
+ * `drop` = atividades que deixaram de existir (a tarefa sai); `need` = atividades que acabaram de
+ * aparecer (a tarefa entra). Uma atividade antiga cuja tarefa foi apagada em outro lugar não entra
+ * em `need`: quem apagou decidiu.
+ * @param {Goal} prev @param {Goal} next
+ */
+export function taskDiff(prev, next) {
+  const before = new Map(prev.points.filter((p) => p.kind === 'step').map((p) => [p.id, p]));
+  const after = new Map(next.points.filter((p) => p.kind === 'step').map((p) => [p.id, p]));
+  return {
+    drop: [...before.values()].filter((p) => !after.has(p.id) && p.taskId),
+    need: [...after.values()].filter((p) => !before.has(p.id)),
+  };
+}
+
+// Geometria do mapa (mundo em px; caixas pelo canto superior esquerdo) ----------------------------
+
+/** @typedef {{ x: number, y: number, w: number, h: number }} Box */
+/** @typedef {'left' | 'right' | 'top' | 'bottom'} Side */
+
+const f1 = (/** @type {number} */ n) => n.toFixed(1);
+/** Ponto no meio do lado da caixa. @param {Box} b @param {Side} s */
+export const sidePoint = (b, s) =>
+  s === 'left' ? { x: b.x, y: b.y + b.h / 2 } : s === 'right' ? { x: b.x + b.w, y: b.y + b.h / 2 } : s === 'top' ? { x: b.x + b.w / 2, y: b.y } : { x: b.x + b.w / 2, y: b.y + b.h };
+const NORMAL = { left: [-1, 0], right: [1, 0], top: [0, -1], bottom: [0, 1] };
+
+/**
+ * Linha de `a` até `b` pelos lados que se olham: lado a lado sai pela direita/esquerda, um em cima
+ * do outro sai por baixo/cima. `b` com w = h = 0 é um ponto solto (arrastando uma ligação).
+ * @param {Box} a @param {Box} b
+ * @returns {{ d: string, mid: { x: number, y: number }, from: Side, to: Side }}
+ */
+export function edgeGeometry(a, b) {
+  const dx = b.x + b.w / 2 - (a.x + a.w / 2);
+  const dy = b.y + b.h / 2 - (a.y + a.h / 2);
+  const gapX = Math.abs(dx) - (a.w + b.w) / 2;
+  const gapY = Math.abs(dy) - (a.h + b.h) / 2;
+  /** @type {[Side, Side]} */
+  const [from, to] = gapX >= gapY ? (dx >= 0 ? ['right', 'left'] : ['left', 'right']) : dy >= 0 ? ['bottom', 'top'] : ['top', 'bottom'];
+  const p0 = sidePoint(a, from);
+  const raw = b.w || b.h ? sidePoint(b, to) : { x: b.x, y: b.y };
+  const [nx, ny] = NORMAL[to];
+  const p3 = b.w || b.h ? { x: raw.x + nx * 5, y: raw.y + ny * 5 } : raw; // a ponta da seta encosta sem entrar
+  const dist = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+  const k = Math.min(160, Math.max(36, dist * 0.42));
+  const p1 = { x: p0.x + NORMAL[from][0] * k, y: p0.y + NORMAL[from][1] * k };
+  const p2 = { x: p3.x + nx * k, y: p3.y + ny * k };
+  const mid = { x: (p0.x + 3 * p1.x + 3 * p2.x + p3.x) / 8, y: (p0.y + 3 * p1.y + 3 * p2.y + p3.y) / 8 };
+  return { d: `M${f1(p0.x)},${f1(p0.y)} C${f1(p1.x)},${f1(p1.y)} ${f1(p2.x)},${f1(p2.y)} ${f1(p3.x)},${f1(p3.y)}`, mid, from, to };
+}
+
+/**
+ * Alinhamento ao arrastar: se a caixa passa perto (até `tol`) da borda ou do centro de outra, encaixa
+ * e devolve as guias para desenhar.
+ * @param {Box} box @param {Box[]} others @param {number} tol
+ * @returns {{ x: number, y: number, guides: { x1: number, y1: number, x2: number, y2: number }[] }}
+ */
+export function snapBox(box, others, tol) {
+  let best = { dx: Infinity, dy: Infinity, ox: /** @type {Box | null} */ (null), oy: /** @type {Box | null} */ (null), gx: 0, gy: 0 };
+  const xs = (/** @type {Box} */ b) => [b.x, b.x + b.w / 2, b.x + b.w];
+  const ys = (/** @type {Box} */ b) => [b.y, b.y + b.h / 2, b.y + b.h];
+  for (const o of others) {
+    xs(box).forEach((v, i) => {
+      const d = xs(o)[i] - v;
+      if (Math.abs(d) <= tol && Math.abs(d) < Math.abs(best.dx)) best = { ...best, dx: d, ox: o, gx: xs(o)[i] };
+    });
+    ys(box).forEach((v, i) => {
+      const d = ys(o)[i] - v;
+      if (Math.abs(d) <= tol && Math.abs(d) < Math.abs(best.dy)) best = { ...best, dy: d, oy: o, gy: ys(o)[i] };
+    });
+  }
+  const x = box.x + (best.ox ? best.dx : 0);
+  const y = box.y + (best.oy ? best.dy : 0);
+  const guides = [];
+  if (best.ox) guides.push({ x1: best.gx, y1: Math.min(y, best.ox.y) - 16, x2: best.gx, y2: Math.max(y + box.h, best.ox.y + best.ox.h) + 16 });
+  if (best.oy) guides.push({ x1: Math.min(x, best.oy.x) - 16, y1: best.gy, x2: Math.max(x + box.w, best.oy.x + best.oy.w) + 16, y2: best.gy });
+  return { x, y, guides };
+}
+
+/**
+ * Lugar livre para um ponto novo ao lado de `from` (na direção `side`); se estiver ocupado,
+ * desce (ou vai para a direita, quando cresce para cima/baixo) até achar espaço.
+ * @param {Box} from @param {Side} side @param {{ w: number, h: number }} size @param {Box[]} taken
+ */
+export function freeSpot(from, side, size, taken, gap = { x: 72, y: 44 }) {
+  const c = { x: from.x + from.w / 2, y: from.y + from.h / 2 };
+  let x = side === 'right' ? from.x + from.w + gap.x : side === 'left' ? from.x - gap.x - size.w : c.x - size.w / 2;
+  let y = side === 'bottom' ? from.y + from.h + gap.y : side === 'top' ? from.y - gap.y - size.h : c.y - size.h / 2;
+  const hits = () => taken.some((b) => x < b.x + b.w + 16 && x + size.w + 16 > b.x && y < b.y + b.h + 12 && y + size.h + 12 > b.y);
+  for (let i = 0; i < 40 && hits(); i++) {
+    if (side === 'left' || side === 'right') y += size.h + gap.y / 2;
+    else x += size.w + gap.x / 2;
+  }
+  return { x, y };
+}
 
 /** A página é uma meta? @param {{ kind?: string, props?: Record<string, any> } | null | undefined} p */
 export const isGoalPage = (p) => Boolean(p && p.kind === 'page' && p.props && typeof p.props.goal === 'object' && p.props.goal);

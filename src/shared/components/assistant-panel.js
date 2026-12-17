@@ -68,7 +68,7 @@ async function ask(question) {
   drawMessages();
 }
 
-/** IA local explica a resposta (só com os dados já mostrados). @param {Element | null} msg */
+/** A IA explica a resposta (só com os dados já mostrados). @param {Element | null} msg */
 async function explain(msg) {
   const i = [...(panel?.querySelectorAll('.msg') ?? [])].indexOf(/** @type {Element} */ (msg));
   const reply = /** @type {any} */ (messages[i])?.reply;

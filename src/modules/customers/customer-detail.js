@@ -309,7 +309,7 @@ export async function renderCustomerDetail({ root, module, signal }, id) {
       let message = '';
       const ok = await openDialog({
         title: `Responder ${c.name}`,
-        description: 'Cole a mensagem que o cliente mandou. A IA local sugere a resposta usando a ficha dele.',
+        description: 'Cole a mensagem que o cliente mandou. A IA sugere a resposta usando a ficha dele.',
         body: html`<label class="field"><span class="field__label">Mensagem do cliente</span>
           <textarea class="input" name="msg" rows="6" maxlength="3000" required placeholder="Ex.: Oi, o site está fora do ar?"></textarea></label>`,
         submitLabel: 'Sugerir resposta',

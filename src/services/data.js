@@ -437,6 +437,11 @@ import { cached } from './cache.js';
  *   search: (orgId: string, query: string) => Promise<{ id: string, title: string, icon: string, kind: 'page' | 'meeting' }[]>,
  * }} pages   Caderno (save com expectedUpdatedAt recusa por cima de outra pessoa: erro com code 'conflict')
  * @property {{
+ *   status: (orgId: string) => Promise<{ ok: boolean, chat: string, long: string, audio: string }>,
+ *   transcribe: (orgId: string, input: { audio: string, mime?: string, name?: string, prompt?: string }) => Promise<{ text: string, segments: { start: number, end: number, text: string, noSpeech: number, logprob: number }[] }>,
+ *   chat: (orgId: string, input: { messages: { role: string, content: string }[], json?: boolean, maxTokens?: number, temperature?: number }) => Promise<{ text: string, model: string }>,
+ * }} ai   IA na nuvem (Edge Function ai → Groq). Erros com code: not_configured, rate_limit (retryAfter), bad_key, model, too_big
+ * @property {{
  *   list: (orgId: string) => Promise<WorkspaceFile[]>,
  *   upload: (orgId: string, file: File, productId?: string | null) => Promise<WorkspaceFile>,
  *   link: (orgId: string, file: WorkspaceFile) => Promise<string>,

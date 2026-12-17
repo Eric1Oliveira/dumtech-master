@@ -28,6 +28,7 @@ import { textToBlocks } from '../../core/blocks.js';
 import { PAGE_ICONS, ICON_COLORS, COLOR_LABEL, PROJECT_STATUS, DOC_TYPES, normalizeProps, pageIconName, progressOf } from '../../core/notebook.js';
 import { renderGoals, isGoal, newGoal, projectLabel } from './goals.js';
 import { renderGoal } from './goal-page.js';
+import { drawViewers } from './live.js';
 import { goalRows } from './goal-rows.js';
 import { summarizeGoals } from '../../core/goals.js';
 
@@ -582,6 +583,40 @@ export async function render(ctx) {
     create: (/** @type {any} */ options) => create(options),
     refreshNav: () => drawTree(),
   };
+
+  // Tempo real: a árvore e as listas acompanham o que a equipe cria, renomeia, move, arquiva ou salva.
+  // Numa lista aberta, recarrego a tela inteira (já fresca); numa página ou meta, atualizo só a árvore
+  // (o conteúdo é cuidado pela própria tela, que também assina as mudanças e a presença).
+  const LIST_VIEWS = new Set(['home', 'metas', 'projetos', 'tarefas', 'reunioes', 'documentos', 'trash', 'files']);
+  let liveTimer = 0;
+  const stopLive = data.pages.live(org.id, () => {
+    clearTimeout(liveTimer);
+    liveTimer = window.setTimeout(async () => {
+      if (signal.aborted || document.querySelector('dialog[open]')) return;
+      data.cache?.clear?.();
+      if (LIST_VIEWS.has(view)) {
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+        return;
+      }
+      try {
+        const [freshPages, freshTasks] = await Promise.all([
+          data.pages.list(org.id),
+          canDo('projects.view') ? data.tasks.list(org.id).catch(() => tasks) : Promise.resolve(tasks),
+        ]);
+        if (signal.aborted) return;
+        pages.splice(0, pages.length, ...freshPages);
+        tasks.splice(0, tasks.length, ...freshTasks);
+        byId.clear();
+        for (const pm of pages) byId.set(pm.id, pm);
+        drawTree();
+      } catch { /* a próxima mudança tenta de novo */ }
+    }, 350);
+  });
+  signal.addEventListener('abort', () => {
+    clearTimeout(liveTimer);
+    stopLive();
+  });
+
   if (view === 'home') return drawHome();
   if (view === 'trash') return drawTrash();
   if (view === 'files') return drawFiles();
@@ -635,6 +670,7 @@ export async function render(ctx) {
         <div class="pg-bar">
           <nav class="pg-crumbs" aria-label="Caminho"><a href="#/workspace">Caderno</a>${crumbs.map((c) => html`<span aria-hidden="true">/</span><a href="#/workspace/${c.id}">${pageIcon(c)}<span>${pageTitle(c)}</span></a>`)}</nav>
           <div class="pg-bar__tools">
+            <span class="pg-viewers" data-viewers hidden></span>
             <span class="pg-status" data-status role="status">${readOnly ? (p.archivedAt ? 'Na lixeira' : 'Só leitura') : 'Salvo'}</span>
             <button type="button" class="icon-btn pg-fav ${isFav() ? 'is-on' : ''}" data-page="fav" aria-pressed="${isFav()}" title="${isFav() ? 'Tirar dos favoritos' : 'Favoritar'}" aria-label="Favoritar">${icon('star')}</button>
             ${manage ? html`<button type="button" class="icon-btn" data-page="dictate" title="Ditar no fim da página" aria-label="Ditar no fim da página">${icon('mic')}</button>` : ''}
@@ -644,6 +680,7 @@ export async function render(ctx) {
         </div>
         ${p.archivedAt ? html`<p class="notice notice--warn pg-notice">Esta página está na lixeira. ${manage ? html`<button type="button" class="link-action" data-page="restore">Restaurar</button>` : ''}</p>` : ''}
         ${lockedBy ? html`<p class="notice notice--warn pg-notice" data-lock><strong>${lockedBy} está editando agora.</strong> Você vê só para leitura para não sobrescrever. ${manage ? html`<button type="button" class="link-action" data-page="unlock">Editar mesmo assim</button>` : ''}</p>` : ''}
+        <p class="notice notice--warn pg-notice" data-live-lock hidden></p>
         <div class="pg-layout">
         <div class="pg-doc">
         <header class="pg-head">
@@ -1011,6 +1048,62 @@ export async function render(ctx) {
       heartbeat(true);
       beat = window.setInterval(() => heartbeat(true), 30_000);
     }
+
+    // Tempo real: bolinhas de quem está vendo e o conteúdo da outra pessoa aparecendo ao vivo ---------
+    const viewersEl = /** @type {HTMLElement} */ ($('[data-viewers]', main));
+    const liveLock = /** @type {HTMLElement} */ ($('[data-live-lock]', main));
+    const meName = memberName(user?.id ?? null) || user?.name || 'Você';
+    const stopPresence = data.pages.presence(org.id, p.id, { id: user?.id ?? '', name: meName }, (viewers) => drawViewers(viewersEl, viewers, user?.id ?? ''));
+    let pageLiveTimer = 0;
+    const stopPageLive = data.pages.live(org.id, (ev) => {
+      if (ev.table !== 'pages' || ev.id !== p.id) return;
+      clearTimeout(pageLiveTimer);
+      pageLiveTimer = window.setTimeout(() => adoptRemote(ev.event === 'DELETE'), 300);
+    });
+    /** Adota a versão nova que a outra pessoa salvou (ou avisa que a página saiu). @param {boolean} deleted */
+    async function adoptRemote(deleted) {
+      if (signal.aborted) return;
+      if (deleted) {
+        setStatus('Página removida', 'error');
+        if (liveLock) {
+          liveLock.hidden = false;
+          liveLock.innerHTML = '<strong>Esta página foi removida por outra pessoa.</strong> O que você escrever aqui não será salvo.';
+        }
+        return;
+      }
+      const fresh = await data.pages.get(org.id, p.id).catch(() => null);
+      if (!fresh || signal.aborted) return;
+      // Aviso ao vivo de que outra pessoa também está editando (sem travar: cada um edita e vê o do outro).
+      const other = fresh.editingBy && fresh.editingBy !== user?.id && fresh.editingAt && Date.now() - Date.parse(fresh.editingAt) < LOCK_MS ? fresh.editingName || 'Outra pessoa' : null;
+      if (liveLock && !p.archivedAt) {
+        liveLock.hidden = !other;
+        if (other) liveLock.innerHTML = `<strong>${other} também está editando agora.</strong> Vocês veem as mudanças um do outro assim que cada um salva.`;
+      }
+      if (fresh.updatedAt === updatedAt) return; // só mudou o "editando": nada de novo no conteúdo
+      if (dirty || saving) {
+        setStatus(`${fresh.editorName || 'Alguém'} salvou — a sua continua`, 'warn');
+        return;
+      }
+      updatedAt = fresh.updatedAt;
+      title = fresh.title;
+      if (document.activeElement !== titleEl) titleEl.textContent = title;
+      iconValue = fresh.icon;
+      iconColor = fresh.iconColor ?? '';
+      props = { ...(fresh.props ?? {}) };
+      meeting = fresh.meeting;
+      editor.setBlocks(fresh.content);
+      const iconBtn = $('[data-page="icon"]', main);
+      if (iconBtn) setHtml(iconBtn, pageIcon({ icon: iconValue, kind: p.kind, iconColor }));
+      drawMeta();
+      drawProps();
+      drawBelow();
+      setStatus(`Atualizado por ${fresh.editorName || 'outra pessoa'}`);
+    }
+    signal.addEventListener('abort', () => {
+      clearTimeout(pageLiveTimer);
+      stopPageLive();
+      stopPresence();
+    });
 
     // Barra de cima -------------------------------------------------------------------------------
     main.addEventListener('click', async (e) => {

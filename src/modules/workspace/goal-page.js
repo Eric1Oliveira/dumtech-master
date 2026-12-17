@@ -18,6 +18,7 @@ import {
   edgeGeometry, snapBox, freeSpot,
 } from '../../core/goals.js';
 import { projectOptions, projectValue, fromProjectValue, memberOptions } from './goals.js';
+import { drawViewers } from './live.js';
 
 /** @typedef {import('./views.js').ViewCtx} ViewCtx */
 /** @typedef {import('../../core/goals.js').Goal} Goal */
@@ -63,6 +64,7 @@ export function renderGoal(main, ctx, page) {
           </div>
         </div>
         <div class="gbar__score" data-score></div>
+        <span class="pg-viewers" data-viewers hidden></span>
         ${canEdit ? html`<button type="button" class="icon-btn" data-g="delete-goal" aria-label="Excluir meta" title="Excluir meta">${icon('trash')}</button>` : ''}
       </header>
       ${page.archivedAt ? html`<p class="notice notice--warn">Esta meta está na Lixeira do Caderno. ${manage ? html`<button type="button" class="link-action" data-g="restore-goal">Restaurar</button>` : ''}</p>` : ''}
@@ -1696,9 +1698,60 @@ export function renderGoal(main, ctx, page) {
     }
   }, { signal });
 
+  // Tempo real: presença e o mapa da outra pessoa mudando ao vivo (atividades, decisões, posições) -----
+  const viewersEl = /** @type {HTMLElement} */ (main.querySelector('[data-viewers]'));
+  const meName = ctx.members.find((m) => m.userId === ctx.user?.id)?.name || ctx.user?.name || 'Você';
+  const stopPresence = data.pages.presence(org.id, page.id, { id: ctx.user?.id ?? '', name: meName }, (vs) => drawViewers(viewersEl, vs, ctx.user?.id ?? ''));
+  const taskSig = (/** @type {any[]} */ ts) => ts.filter((t) => t.pageId === page.id).map((t) => `${t.id}:${t.status}:${t.title}:${t.assigneeId}:${t.dueDate}`).sort().join('|');
+  let lastTaskSig = taskSig(ctx.tasks);
+  let pending = false;
+  let liveTimer = 0;
+  const stopLive = data.pages.live(org.id, (ev) => {
+    if (ev.table === 'pages' && ev.id === page.id && ev.event === 'DELETE') return;
+    if (ev.table === 'pages' && ev.id !== page.id) return; // outra página: a árvore é cuidada pelo índice
+    pending = true;
+    clearTimeout(liveTimer);
+    liveTimer = window.setTimeout(tryAdopt, 400);
+  });
+  async function tryAdopt() {
+    if (signal.aborted || !pending) return;
+    if (editing || gesture || saveTimer) {
+      // Você está mexendo: tenta de novo daqui a pouco, sem atrapalhar.
+      liveTimer = window.setTimeout(tryAdopt, 800);
+      return;
+    }
+    pending = false;
+    try {
+      data.cache?.clear?.();
+      const [fresh, freshTasks] = await Promise.all([data.pages.get(org.id, page.id), data.tasks.list(org.id).catch(() => null)]);
+      if (signal.aborted || !fresh) return;
+      if (freshTasks) ctx.tasks.splice(0, ctx.tasks.length, ...freshTasks);
+      const newSig = taskSig(ctx.tasks);
+      const sameContent = fresh.updatedAt === page.updatedAt;
+      page.updatedAt = fresh.updatedAt;
+      page.title = fresh.title;
+      page.props = fresh.props;
+      page.productId = fresh.productId;
+      if (sameContent && newSig === lastTaskSig) return; // nada novo (ex.: a gravação foi sua)
+      lastTaskSig = newSig;
+      const titleInput = /** @type {HTMLInputElement | null} */ (main.querySelector('[name="goal-title"]'));
+      if (titleInput && document.activeElement !== titleInput) titleInput.value = fresh.title;
+      const before = new Map(pos);
+      goal = normalizeGoal(fresh.props.goal);
+      taskOfPoint.clear();
+      for (const pt of goal.points) if (pt.taskId) taskOfPoint.set(pt.id, pt.taskId);
+      draw(before);
+    } catch {
+      pending = true; // a próxima mudança tenta de novo
+    }
+  }
+
   // Saindo da meta: grava o que faltava e limpa o que ficou fora do mapa.
   signal.addEventListener('abort', () => {
     if (saveTimer) flushSave();
+    clearTimeout(liveTimer);
+    stopLive();
+    stopPresence();
     document.querySelector('.gpanel')?.remove();
     document.documentElement.classList.remove('goal-full');
     clearTimeout(snackTimer);

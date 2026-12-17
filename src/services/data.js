@@ -435,7 +435,10 @@ import { cached } from './cache.js';
  *   versions: (orgId: string, pageId: string) => Promise<{ id: string, title: string, createdAt: string, authorName: string }[]>,
  *   version: (orgId: string, id: string) => Promise<{ title: string, content: import('../core/blocks.js').Block[] }>,
  *   search: (orgId: string, query: string) => Promise<{ id: string, title: string, icon: string, kind: 'page' | 'meeting' }[]>,
- * }} pages   Caderno (save com expectedUpdatedAt recusa por cima de outra pessoa: erro com code 'conflict')
+ *   live: (orgId: string, handler: (change: { table: 'pages' | 'tasks', event: 'INSERT' | 'UPDATE' | 'DELETE', id: string | null }) => void) => () => void,
+ *   presence: (orgId: string, topic: string, me: { id: string, name: string }, onSync: (viewers: { id: string, name: string }[]) => void) => () => void,
+ * }} pages   Caderno em tempo real (live = mudanças ao vivo; presence = quem está vendo agora). save com
+ *            expectedUpdatedAt recusa por cima de outra pessoa: erro com code 'conflict'
  * @property {{
  *   status: (orgId: string) => Promise<{ ok: boolean, chat: string, long: string, audio: string }>,
  *   transcribe: (orgId: string, input: { audio: string, mime?: string, name?: string, prompt?: string }) => Promise<{ text: string, segments: { start: number, end: number, text: string, noSpeech: number, logprob: number }[] }>,

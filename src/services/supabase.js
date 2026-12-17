@@ -957,6 +957,51 @@ export const supabaseBackend = {
         .ilike('search_text', `%${q}%`).order('updated_at', { ascending: false }).limit(30));
       return /** @type {any[]} */ (rows);
     },
+
+    /** Mudanças ao vivo nas páginas e tarefas da organização (Realtime). Chama handler a cada inclusão,
+     *  edição ou exclusão; devolve a função para desligar. */
+    live(orgId, handler) {
+      /** @type {any} */
+      let channel = null;
+      let stopped = false;
+      getClient().then((sb) => {
+        if (stopped) return;
+        channel = sb.channel(`caderno:${orgId}:${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`);
+        for (const table of ['pages', 'tasks']) {
+          channel.on('postgres_changes', { event: '*', schema: 'public', table, filter: `org_id=eq.${orgId}` }, (/** @type {any} */ payload) => {
+            const row = payload.new && Object.keys(payload.new).length ? payload.new : payload.old;
+            handler({ table, event: payload.eventType, id: row?.id ?? null });
+          });
+        }
+        channel.subscribe();
+      }).catch(() => {});
+      return () => {
+        stopped = true;
+        if (channel) getClient().then((sb) => sb.removeChannel(channel)).catch(() => {});
+      };
+    },
+
+    /** Presença: quem está vendo a mesma página/meta agora. onSync recebe a lista (inclui você). */
+    presence(orgId, topic, me, onSync) {
+      /** @type {any} */
+      let channel = null;
+      let stopped = false;
+      getClient().then((sb) => {
+        if (stopped) return;
+        channel = sb.channel(`presenca:${orgId}:${topic}`, { config: { presence: { key: me.id || 'anon' } } });
+        channel.on('presence', { event: 'sync' }, () => {
+          const state = channel.presenceState();
+          onSync(Object.keys(state).map((key) => ({ id: key, name: state[key][0]?.name ?? '' })));
+        });
+        channel.subscribe((/** @type {string} */ status) => {
+          if (status === 'SUBSCRIBED') channel.track({ name: me.name });
+        });
+      }).catch(() => {});
+      return () => {
+        stopped = true;
+        if (channel) getClient().then((sb) => sb.removeChannel(channel)).catch(() => {});
+      };
+    },
   },
 
   files: {

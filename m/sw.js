@@ -7,7 +7,7 @@ const ICON = new URL('../assets/images/icon-192.png', self.registration.scope).h
 const BADGE = new URL('../assets/images/badge-96.png', self.registration.scope).href;
 
 // Peças do app guardadas no aparelho (sw-cache.js + a lista do deploy). O deploy troca 'dev' pela versão.
-const DUM_BUILD = '6b8d7f34e97b';
+const DUM_BUILD = '630d40615e0d';
 self.DUM_ROOT = new URL('../', self.location).href;
 try {
   importScripts(`../sw-manifest.js?v=${DUM_BUILD}`, `../sw-cache.js?v=${DUM_BUILD}`);

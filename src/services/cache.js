@@ -21,7 +21,7 @@ const CACHED = new Set([
 
 /** Leituras que não entram na memória e também não a limpam. */
 const FRESH_READS = new Set([
-  'auth.getUser', 'auth.onChange', 'auth.hasStoredSession', 'notifications.subscribe', 'pages.get', 'pages.versions', 'pages.version', 'pages.search',
+  'auth.getUser', 'auth.onChange', 'auth.hasStoredSession', 'notifications.subscribe', 'pages.get', 'pages.versions', 'pages.version', 'pages.search', 'pages.live', 'pages.presence',
   'notifications.list', 'vault.open', 'vault.openShared', 'vault.exportAll', 'vault.sharesOf', 'apps.snapshot', 'apps.detail',
   'apps.refOf', 'health.info', 'invites.preview', 'backups.get', 'ai.status', 'ai.transcribe', 'ai.chat',
 ]);

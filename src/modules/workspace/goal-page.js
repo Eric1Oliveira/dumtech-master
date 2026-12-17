@@ -19,6 +19,7 @@ import {
 } from '../../core/goals.js';
 import { projectOptions, projectValue, fromProjectValue, memberOptions } from './goals.js';
 import { drawViewers } from './live.js';
+import { mergeGoal, stableKey } from '../../core/live-merge.js';
 
 /** @typedef {import('./views.js').ViewCtx} ViewCtx */
 /** @typedef {import('../../core/goals.js').Goal} Goal */
@@ -50,6 +51,10 @@ export function renderGoal(main, ctx, page) {
   const canEdit = manage && !page.archivedAt;
   const dis = canEdit ? '' : html`disabled`;
   let goal = normalizeGoal(page.props.goal);
+  // Tempo real: `base` = a meta como o servidor tem (a última que esta tela leu ou gravou); `shared` = a que as
+  // outras telas abertas já têm (o que esta mandou ou recebeu). Mudanças chegam e saem juntando item por item.
+  let base = goal;
+  let shared = goal;
 
   setHtml(
     main,
@@ -156,9 +161,10 @@ export function renderGoal(main, ctx, page) {
   /** @type {HTMLElement | null} */
   let editorEl = null;
   let st = goalState(goal, tasksOf(), today());
-  /** @type {Goal[]} */
+  /** Histórico: cada passo guarda a meta antes e depois do que VOCÊ fez; desfazer volta só isso, e o que outra
+   *  pessoa mudou nesse meio fica. @type {{ before: Goal, after: Goal }[]} */
   const past = [];
-  /** @type {Goal[]} */
+  /** @type {{ before: Goal, after: Goal }[]} */
   const future = [];
   let merge = { key: '', at: 0 };
   /** atividades esperando a tarefa ser criada */
@@ -516,19 +522,21 @@ export function renderGoal(main, ctx, page) {
   /** @param {() => Record<string, any>} changes  calculado na hora de gravar (pega a meta mais recente) */
   function savePage(changes) {
     const run = queue.then(async () => {
-      const c = changes();
-      try {
-        const r = await data.pages.save(org.id, page.id, c, page.updatedAt);
-        Object.assign(page, c, { updatedAt: r.updatedAt });
-        const meta = ctx.byId.get(page.id);
-        if (meta) Object.assign(meta, c, { updatedAt: r.updatedAt });
-        return true;
-      } catch (error) {
-        if (/** @type {any} */ (error)?.code === 'conflict') {
-          toast('Outra pessoa mudou esta meta agora. Abrindo a versão nova.', 'danger');
-          setTimeout(() => window.dispatchEvent(new HashChangeEvent('hashchange')), 600);
-        } else toastError(error);
-        return false;
+      for (let tries = 0; ; tries++) {
+        const c = changes();
+        try {
+          const r = await data.pages.save(org.id, page.id, c, page.updatedAt);
+          Object.assign(page, c, { updatedAt: r.updatedAt });
+          if (c.props?.goal) base = normalizeGoal(c.props.goal);
+          const meta = ctx.byId.get(page.id);
+          if (meta) Object.assign(meta, c, { updatedAt: r.updatedAt });
+          return true;
+        } catch (error) {
+          // Outra pessoa salvou no meio: junta a versão dela com a sua (nada se perde) e grava de novo.
+          if (/** @type {any} */ (error)?.code === 'conflict' && tries < 4 && (await adoptServer().catch(() => false))) continue;
+          toastError(error);
+          return false;
+        }
       }
     });
     queue = run.then(() => undefined);
@@ -550,8 +558,9 @@ export function renderGoal(main, ctx, page) {
   function change(next, { merge: key = '', animate = false } = {}) {
     if (next === goal) return;
     const now = Date.now();
-    if (!(key && key === merge.key && now - merge.at < 900)) {
-      past.push(goal);
+    if (key && key === merge.key && now - merge.at < 900 && past.length) past[past.length - 1].after = next;
+    else {
+      past.push({ before: goal, after: next });
       if (past.length > 120) past.shift();
     }
     merge = { key, at: now };
@@ -566,6 +575,7 @@ export function renderGoal(main, ctx, page) {
     syncTasks(prev, next);
     draw(before);
     scheduleSave();
+    queueLive();
   }
   /** O histórico guarda ids de tarefas antigos: troca pelos atuais. @param {Goal} g */
   const withLiveTasks = (g) => ({ ...g, points: g.points.map((p) => (p.kind === 'step' && taskOfPoint.has(p.id) ? { ...p, taskId: taskOfPoint.get(p.id) } : p)) });
@@ -573,17 +583,19 @@ export function renderGoal(main, ctx, page) {
     if (!past.length || !canEdit) return;
     finishEditing(false);
     snackEl.hidden = true;
-    future.push(goal);
+    const step = /** @type {{ before: Goal, after: Goal }} */ (past.pop());
+    future.push(step);
     merge = { key: '', at: 0 };
-    apply(withLiveTasks(/** @type {Goal} */ (past.pop())), true);
+    apply(withLiveTasks(normalizeGoal(mergeGoal(step.after, step.before, goal))), true);
   }
   function redo() {
     if (!future.length || !canEdit) return;
     finishEditing(false);
     snackEl.hidden = true;
-    past.push(goal);
+    const step = /** @type {{ before: Goal, after: Goal }} */ (future.pop());
+    past.push(step);
     merge = { key: '', at: 0 };
-    apply(withLiveTasks(/** @type {Goal} */ (future.pop())), true);
+    apply(withLiveTasks(normalizeGoal(mergeGoal(step.before, step.after, goal))), true);
   }
 
   // Tarefas: acompanham a meta (criar, apagar, desfazer, trocar o tipo) -----------------------------
@@ -1405,6 +1417,7 @@ export function renderGoal(main, ctx, page) {
       }
       updateEdges(new Set(g.ids));
       drawGuides(guides);
+      queuePos(g.ids);
     } else if (g.kind === 'link') {
       const w = toWorld(e.clientX, e.clientY);
       clearTargets();
@@ -1698,60 +1711,148 @@ export function renderGoal(main, ctx, page) {
     }
   }, { signal });
 
-  // Tempo real: presença e o mapa da outra pessoa mudando ao vivo (atividades, decisões, posições) -----
+  // Tempo real ----------------------------------------------------------------------------------------
+  // 1) Sala da meta: bolinhas de quem está vendo; cada mudança no mapa vai direto para as outras telas
+  //    (~0,1 s) e, arrastando, o ponto anda na tela do outro junto com o seu mouse.
+  // 2) Quando alguém salva ou mexe numa tarefa da meta, as outras telas leem o servidor e juntam.
+  // Juntar é item por item (mergeGoal): cada um mexe no que quiser ao mesmo tempo, sem trava nem diálogo.
   const viewersEl = /** @type {HTMLElement} */ (main.querySelector('[data-viewers]'));
   const meName = ctx.members.find((m) => m.userId === ctx.user?.id)?.name || ctx.user?.name || 'Você';
-  const stopPresence = data.pages.presence(org.id, page.id, { id: ctx.user?.id ?? '', name: meName }, (vs) => drawViewers(viewersEl, vs, ctx.user?.id ?? ''));
-  const taskSig = (/** @type {any[]} */ ts) => ts.filter((t) => t.pageId === page.id).map((t) => `${t.id}:${t.status}:${t.title}:${t.assigneeId}:${t.dueDate}`).sort().join('|');
-  let lastTaskSig = taskSig(ctx.tasks);
-  let pending = false;
-  let liveTimer = 0;
-  const stopLive = data.pages.live(org.id, (ev) => {
-    if (ev.table === 'pages' && ev.id === page.id && ev.event === 'DELETE') return;
-    if (ev.table === 'pages' && ev.id !== page.id) return; // outra página: a árvore é cuidada pelo índice
-    pending = true;
-    clearTimeout(liveTimer);
-    liveTimer = window.setTimeout(tryAdopt, 400);
+  const room = data.pages.room(org.id, page.id, { id: ctx.user?.id ?? '', name: meName }, {
+    onViewers: (vs) => drawViewers(viewersEl, vs, ctx.user?.id ?? ''),
+    onMessage: (m) => onLive(m),
   });
-  async function tryAdopt() {
-    if (signal.aborted || !pending) return;
-    if (editing || gesture || saveTimer) {
-      // Você está mexendo: tenta de novo daqui a pouco, sem atrapalhar.
-      liveTimer = window.setTimeout(tryAdopt, 800);
+  const busyNow = () => Boolean(editing || gesture);
+  let liveSendTimer = 0;
+  let liveSentAt = 0;
+  function queueLive() {
+    if (!canEdit || liveSendTimer) return;
+    liveSendTimer = window.setTimeout(sendLive, Math.max(0, 80 - (Date.now() - liveSentAt)));
+  }
+  function sendLive() {
+    liveSendTimer = 0;
+    liveSentAt = Date.now();
+    if (signal.aborted || stableKey(goal) === stableKey(shared)) return;
+    room.send({ t: 'goal', from: meName, goal });
+    shared = goal;
+  }
+  /** Arrastando: as posições vão a cada ~50 ms (só a vista; a meta vai ao soltar). @type {Set<string>} */
+  const posIds = new Set();
+  let posTimer = 0;
+  function queuePos(/** @type {string[]} */ ids) {
+    if (!canEdit) return;
+    for (const id of ids) posIds.add(id);
+    posTimer ||= window.setTimeout(() => {
+      posTimer = 0;
+      const at = [...posIds].map((id) => [id, Math.round(pos.get(id)?.x ?? 0), Math.round(pos.get(id)?.y ?? 0)]);
+      posIds.clear();
+      if (!signal.aborted && at.length) room.send({ t: 'pos', from: meName, at });
+    }, 50);
+  }
+  /** Junta a meta que chegou com a desta tela e redesenha se mudou. @param {Goal} theirs @param {Goal} from  o estado em comum */
+  function takeGoal(theirs, from) {
+    const merged = normalizeGoal(mergeGoal(from, goal, theirs));
+    if (stableKey(merged) === stableKey(goal)) return merged;
+    const before = new Map(pos);
+    goal = merged;
+    for (const pt of goal.points) if (pt.taskId) taskOfPoint.set(pt.id, pt.taskId);
+    draw(before);
+    return merged;
+  }
+  /** @type {Goal | null} meta que chegou enquanto você arrastava ou escrevia: entra quando terminar */
+  let waiting = null;
+  let waitTimer = 0;
+  function takeLive(/** @type {Goal} */ theirs) {
+    if (busyNow()) {
+      waiting = theirs;
+      waitTimer ||= window.setTimeout(function retry() {
+        waitTimer = 0;
+        if (signal.aborted || !waiting) return;
+        if (busyNow()) waitTimer = window.setTimeout(retry, 200);
+        else takeLive(/** @type {Goal} */ (waiting));
+      }, 200);
       return;
     }
-    pending = false;
-    try {
-      data.cache?.clear?.();
-      const [fresh, freshTasks] = await Promise.all([data.pages.get(org.id, page.id), data.tasks.list(org.id).catch(() => null)]);
-      if (signal.aborted || !fresh) return;
-      if (freshTasks) ctx.tasks.splice(0, ctx.tasks.length, ...freshTasks);
-      const newSig = taskSig(ctx.tasks);
-      const sameContent = fresh.updatedAt === page.updatedAt;
-      page.updatedAt = fresh.updatedAt;
-      page.title = fresh.title;
-      page.props = fresh.props;
-      page.productId = fresh.productId;
-      if (sameContent && newSig === lastTaskSig) return; // nada novo (ex.: a gravação foi sua)
-      lastTaskSig = newSig;
-      const titleInput = /** @type {HTMLInputElement | null} */ (main.querySelector('[name="goal-title"]'));
-      if (titleInput && document.activeElement !== titleInput) titleInput.value = fresh.title;
-      const before = new Map(pos);
-      goal = normalizeGoal(fresh.props.goal);
-      taskOfPoint.clear();
-      for (const pt of goal.points) if (pt.taskId) taskOfPoint.set(pt.id, pt.taskId);
-      draw(before);
-    } catch {
-      pending = true; // a próxima mudança tenta de novo
+    waiting = null;
+    const merged = takeGoal(theirs, shared);
+    shared = theirs;
+    if (stableKey(merged) !== stableKey(theirs)) queueLive(); // você tem algo que os outros ainda não têm
+  }
+  /** Chegou o que outra pessoa mexeu agora. @param {any} m */
+  function onLive(m) {
+    if (signal.aborted || !m || typeof m !== 'object') return;
+    if (m.t === 'goal' && m.goal && typeof m.goal === 'object') return takeLive(normalizeGoal(m.goal));
+    if (m.t === 'pos' && Array.isArray(m.at)) {
+      const mine = gesture?.kind === 'node' ? new Set(gesture.ids) : new Set();
+      const moved = new Set();
+      for (const [id, x, y] of m.at) {
+        if (typeof id !== 'string' || !Number.isFinite(x) || !Number.isFinite(y) || mine.has(id) || !pos.has(id)) continue;
+        pos.set(id, { x, y });
+        const el = /** @type {HTMLElement | null} */ (nodesEl.querySelector(`[data-node="${CSS.escape(id)}"]`));
+        if (el) placeNode(el);
+        moved.add(id);
+      }
+      if (moved.size) updateEdges(moved);
     }
   }
+  const taskSig = (/** @type {any[]} */ ts) => ts.filter((t) => t.pageId === page.id).map((t) => `${t.id}:${t.status}:${t.title}:${t.assigneeId}:${t.dueDate}`).sort().join('|');
+  let lastTaskSig = taskSig(ctx.tasks);
+  /** Lê a meta (e, se pedir, as tarefas) do servidor e junta com a desta tela. Devolve se conseguiu ler. */
+  async function adoptServer(withTasks = false) {
+    data.cache?.clear?.();
+    const [fresh, freshTasks] = await Promise.all([data.pages.get(org.id, page.id), withTasks ? data.tasks.list(org.id).catch(() => null) : null]);
+    if (signal.aborted || !fresh) return false;
+    if (freshTasks) ctx.tasks.splice(0, ctx.tasks.length, ...freshTasks);
+    page.updatedAt = fresh.updatedAt;
+    page.props = fresh.props;
+    page.productId = fresh.productId;
+    if (fresh.title !== page.title) {
+      page.title = fresh.title;
+      const titleInput = /** @type {HTMLInputElement | null} */ (main.querySelector('[name="goal-title"]'));
+      if (titleInput && document.activeElement !== titleInput) titleInput.value = fresh.title;
+      const meta = ctx.byId.get(page.id);
+      if (meta) meta.title = fresh.title;
+      ctx.refreshNav();
+    }
+    const projectSel = /** @type {HTMLSelectElement | null} */ (main.querySelector('[name="goal-project"]'));
+    if (projectSel && document.activeElement !== projectSel) projectSel.value = projectValue(ctx, page);
+    const theirs = normalizeGoal(fresh.props.goal);
+    const merged = takeGoal(theirs, base);
+    base = theirs;
+    shared = theirs;
+    if (stableKey(merged) !== stableKey(theirs)) queueLive(); // o que só esta tela tem segue para as outras
+    const sig = taskSig(ctx.tasks);
+    if (sig !== lastTaskSig) {
+      lastTaskSig = sig;
+      draw(); // atividade concluída, renomeada ou com outro responsável
+    }
+    return true;
+  }
+  let liveTimer = 0;
+  const stopLive = data.pages.live(org.id, (ev) => {
+    if (ev.beat || (ev.table === 'pages' && (ev.id !== page.id || ev.event === 'DELETE'))) return; // outra página: a árvore é cuidada pelo índice
+    clearTimeout(liveTimer);
+    liveTimer = window.setTimeout(async function tryAdopt() {
+      if (signal.aborted) return;
+      if (busyNow()) {
+        liveTimer = window.setTimeout(tryAdopt, 400); // você está arrastando ou escrevendo: logo depois
+        return;
+      }
+      await queue; // a sua gravação em andamento termina primeiro
+      await adoptServer(true).catch(() => false);
+    }, 300);
+  });
 
   // Saindo da meta: grava o que faltava e limpa o que ficou fora do mapa.
   signal.addEventListener('abort', () => {
     if (saveTimer) flushSave();
+    if (liveSendTimer) sendLive();
+    clearTimeout(liveSendTimer);
+    clearTimeout(posTimer);
+    clearTimeout(waitTimer);
     clearTimeout(liveTimer);
     stopLive();
-    stopPresence();
+    room.stop();
     document.querySelector('.gpanel')?.remove();
     document.documentElement.classList.remove('goal-full');
     clearTimeout(snackTimer);

@@ -435,10 +435,11 @@ import { cached } from './cache.js';
  *   versions: (orgId: string, pageId: string) => Promise<{ id: string, title: string, createdAt: string, authorName: string }[]>,
  *   version: (orgId: string, id: string) => Promise<{ title: string, content: import('../core/blocks.js').Block[] }>,
  *   search: (orgId: string, query: string) => Promise<{ id: string, title: string, icon: string, kind: 'page' | 'meeting' }[]>,
- *   live: (orgId: string, handler: (change: { table: 'pages' | 'tasks', event: 'INSERT' | 'UPDATE' | 'DELETE', id: string | null }) => void) => () => void,
- *   presence: (orgId: string, topic: string, me: { id: string, name: string }, onSync: (viewers: { id: string, name: string }[]) => void) => () => void,
- * }} pages   Caderno em tempo real (live = mudanças ao vivo; presence = quem está vendo agora). save com
- *            expectedUpdatedAt recusa por cima de outra pessoa: erro com code 'conflict'
+ *   live: (orgId: string, handler: (change: { table: 'pages' | 'tasks', event: 'INSERT' | 'UPDATE' | 'DELETE', id: string | null, beat?: boolean }) => void) => () => void,
+ *   room: (orgId: string, pageId: string, me: { id: string, name: string }, on: { onViewers: (viewers: { id: string, name: string }[]) => void, onMessage: (msg: any) => void }) => { send: (msg: any) => void, stop: () => void },
+ * }} pages   Caderno em tempo real (live = algo foi salvo; beat = só o aviso "está editando"; room = quem está
+ *            vendo a página e o que cada um mexe, de tela para tela). save com expectedUpdatedAt recusa por cima
+ *            de outra pessoa: erro com code 'conflict' (a tela junta as duas versões e grava de novo)
  * @property {{
  *   status: (orgId: string) => Promise<{ ok: boolean, chat: string, long: string, audio: string }>,
  *   transcribe: (orgId: string, input: { audio: string, mime?: string, name?: string, prompt?: string }) => Promise<{ text: string, segments: { start: number, end: number, text: string, noSpeech: number, logprob: number }[] }>,

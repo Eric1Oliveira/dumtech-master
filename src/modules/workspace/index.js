@@ -24,7 +24,8 @@ import { AI_LEVELS, aiLevel, setAiLevel, aiStatus, clearModels, storageUsed, min
 import { renderProjects, renderTasks, renderMeetings, renderDocs, pageIconHtml } from './views.js';
 import { aiWrite, aiRun } from '../../shared/components/ai-write.js';
 import { REWRITE, rewriteMessages, draftMessages, pageMessages, scorePages, askMessages } from '../../core/ai-prompts.js';
-import { textToBlocks } from '../../core/blocks.js';
+import { textToBlocks, normalizeBlocks } from '../../core/blocks.js';
+import { diffBlocks, applyBlockPatch, stableKey, sameValue } from '../../core/live-merge.js';
 import { PAGE_ICONS, ICON_COLORS, COLOR_LABEL, PROJECT_STATUS, DOC_TYPES, normalizeProps, pageIconName, progressOf } from '../../core/notebook.js';
 import { renderGoals, isGoal, newGoal, projectLabel } from './goals.js';
 import { renderGoal } from './goal-page.js';
@@ -41,6 +42,9 @@ import { summarizeGoals } from '../../core/goals.js';
 const EXPANDED_KEY = 'dum.caderno.expanded';
 const FAV_KEY = 'caderno.favorites';
 const LOCK_MS = 70_000;
+/** Tempo real: quando a lista/árvore foi atualizada pela última vez. Fica fora da tela porque redesenhar a lista
+ *  cria a tela de novo; assim, com alguém digitando (grava a cada segundo), ela acompanha a cada ~3 s, sem piscar. */
+let liveRefreshedAt = 0;
 /** Busca pelo sentido: parecença mínima (0 a 1) para a página entrar como fonte da resposta. */
 const SENSE_MIN = 0.33;
 /** Seções do Caderno (como o menu lateral do Notion). */
@@ -585,17 +589,38 @@ export async function render(ctx) {
   };
 
   // Tempo real: a árvore e as listas acompanham o que a equipe cria, renomeia, move, arquiva ou salva.
-  // Numa lista aberta, recarrego a tela inteira (já fresca); numa página ou meta, atualizo só a árvore
-  // (o conteúdo é cuidado pela própria tela, que também assina as mudanças e a presença).
+  // Numa lista aberta, redesenho a tela inteira (já fresca) no mesmo ponto da rolagem, mas nunca no meio de
+  // algo seu (digitando, com menu, janela ou arrasto): espera terminar. Numa página ou meta, atualizo só a
+  // árvore; o conteúdo é cuidado pela própria tela, ao vivo. O aviso "está editando" (beat) não mexe em lista.
   const LIST_VIEWS = new Set(['home', 'metas', 'projetos', 'tarefas', 'reunioes', 'documentos', 'trash', 'files']);
+  const busyHere = () => {
+    const a = document.activeElement;
+    return Boolean(document.querySelector('dialog[open], .popover, .is-dragging'))
+      || Boolean(a && root.contains(a) && a.matches('input, textarea, select, [contenteditable="true"]'));
+  };
   let liveTimer = 0;
-  const stopLive = data.pages.live(org.id, () => {
+  const stopLive = data.pages.live(org.id, (ev) => {
+    if (ev.beat) return;
+    if (view === 'page' && ev.table === 'pages' && ev.id === currentId && ev.event === 'UPDATE') return; // a própria página cuida
     clearTimeout(liveTimer);
-    liveTimer = window.setTimeout(async () => {
-      if (signal.aborted || document.querySelector('dialog[open]')) return;
+    const refresh = async () => {
+      if (signal.aborted) return;
+      if (LIST_VIEWS.has(view) && busyHere()) {
+        liveTimer = window.setTimeout(refresh, 1500);
+        return;
+      }
+      liveRefreshedAt = Date.now();
       data.cache?.clear?.();
       if (LIST_VIEWS.has(view)) {
+        const y = window.scrollY;
         window.dispatchEvent(new HashChangeEvent('hashchange'));
+        // O roteador volta ao topo: devolve a rolagem quando a lista nova estiver desenhada.
+        const end = Date.now() + 3000;
+        const back = () => {
+          if (!document.querySelector('[data-main] .skeleton, [data-tree] .skeleton') && document.documentElement.scrollHeight >= y + innerHeight - 4) window.scrollTo(0, y);
+          else if (Date.now() < end) requestAnimationFrame(back);
+        };
+        if (y > 0) requestAnimationFrame(back);
         return;
       }
       try {
@@ -610,7 +635,8 @@ export async function render(ctx) {
         for (const pm of pages) byId.set(pm.id, pm);
         drawTree();
       } catch { /* a próxima mudança tenta de novo */ }
-    }, 350);
+    };
+    liveTimer = window.setTimeout(refresh, Math.max(350, liveRefreshedAt + 3000 - Date.now()));
   });
   signal.addEventListener('abort', () => {
     clearTimeout(liveTimer);
@@ -647,9 +673,22 @@ export async function render(ctx) {
     const p = /** @type {Page} */ (page);
     if (isGoal(p)) return renderGoal(main, viewCtx, p);
     document.title = `${pageTitle(p)} · Caderno — DUMTech Master`;
-    const lockedBy = p.editingBy && p.editingBy !== user?.id && p.editingAt && Date.now() - Date.parse(p.editingAt) < LOCK_MS ? p.editingName || 'Outra pessoa' : null;
-    let readOnly = !manage || Boolean(lockedBy) || Boolean(p.archivedAt);
+    // Outra pessoa editando junto não trava mais: os dois escrevem e cada um vê o do outro na hora.
+    const editingNow = (/** @type {{ editingBy?: string | null, editingAt?: string | null, editingName?: string }} */ x) =>
+      x.editingBy && x.editingBy !== user?.id && x.editingAt && Date.now() - Date.parse(x.editingAt) < LOCK_MS ? x.editingName || 'Outra pessoa' : null;
+    const lockedBy = editingNow(p);
+    const readOnly = !manage || Boolean(p.archivedAt);
     let updatedAt = p.updatedAt;
+    // Tempo real: `base` = o conteúdo do servidor que esta tela conhece (para juntar quando outra pessoa salva);
+    // `sent` = o que as outras telas já têm desta (o que digito vai como remendo só do que mudou).
+    /** @type {import('../../core/blocks.js').Block[]} */
+    let base = normalizeBlocks(p.content);
+    let baseTitle = p.title;
+    let baseMeta = stableKey({ icon: p.icon, iconColor: p.iconColor ?? '', props: p.props ?? {}, meeting: p.meeting ?? null });
+    /** @type {import('../../core/blocks.js').Block[]} */
+    let sent = base;
+    let typedAt = 0;
+    let conflicts = 0;
     let dirty = false;
     let saving = false;
     let saveTimer = 0;
@@ -679,8 +718,7 @@ export async function render(ctx) {
           </div>
         </div>
         ${p.archivedAt ? html`<p class="notice notice--warn pg-notice">Esta página está na lixeira. ${manage ? html`<button type="button" class="link-action" data-page="restore">Restaurar</button>` : ''}</p>` : ''}
-        ${lockedBy ? html`<p class="notice notice--warn pg-notice" data-lock><strong>${lockedBy} está editando agora.</strong> Você vê só para leitura para não sobrescrever. ${manage ? html`<button type="button" class="link-action" data-page="unlock">Editar mesmo assim</button>` : ''}</p>` : ''}
-        <p class="notice notice--warn pg-notice" data-live-lock hidden></p>
+        <p class="notice pg-notice" data-live-lock ${lockedBy && !p.archivedAt ? '' : html`hidden`}>${lockedBy ? html`<strong>${lockedBy} também está editando.</strong> Vocês escrevem juntos: o que cada um digita aparece na hora para o outro.` : ''}</p>
         <div class="pg-layout">
         <div class="pg-doc">
         <header class="pg-head">
@@ -802,23 +840,39 @@ export async function render(ctx) {
       saving = true;
       dirty = false;
       setStatus('Salvando…');
+      const content = editor.getBlocks();
+      const savedTitle = title;
+      const sentMeta = stableKey({ icon: iconValue, iconColor, props, meeting: meeting ?? null });
+      let conflicted = false;
       try {
-        const res = await data.pages.save(org.id, p.id, { title, icon: iconValue, iconColor, content: editor.getBlocks(), meeting, searchText: searchText() }, updatedAt);
+        const res = await data.pages.save(org.id, p.id, { title, icon: iconValue, iconColor, content, meeting, searchText: searchText() }, updatedAt);
         updatedAt = res.updatedAt;
+        base = content;
+        baseTitle = savedTitle;
+        baseMeta = sentMeta;
+        conflicts = 0;
+        // Seus agora são só os blocos que você mudou enquanto gravava.
+        const saved = new Map(content.map((b) => [b.id, b]));
+        myEdits.clear();
+        for (const b of editor.getBlocks()) if (!sameValue(b, saved.get(b.id))) myEdits.add(b.id);
         const meta_ = byId.get(p.id);
         const renamed = meta_ && meta_.title !== title;
         if (meta_) Object.assign(meta_, { title, icon: iconValue, iconColor, updatedAt });
         if (renamed) drawTree();
-        setStatus('Salvo');
+        setStatus(dirty ? 'Editando…' : 'Salvo');
         syncTaskTitles();
       } catch (error) {
         dirty = true;
-        if (/** @type {any} */ (error)?.code === 'conflict') return conflict();
-        setStatus('Não salvou', 'error');
-        toast(`Não salvou: ${errorMessage(error)}`, 'danger');
+        if (/** @type {any} */ (error)?.code === 'conflict' && ++conflicts <= 5) conflicted = true;
+        else {
+          setStatus('Não salvou', 'error');
+          toast(`Não salvou: ${errorMessage(error)}`, 'danger');
+        }
       } finally {
         saving = false;
       }
+      // Outra pessoa salvou no meio: junta a versão dela com a sua (nada se perde) e grava de novo.
+      if (conflicted) await resync();
       if (dirty) schedule();
     }
     function schedule() {
@@ -826,21 +880,6 @@ export async function render(ctx) {
       setStatus('Editando…');
       clearTimeout(saveTimer);
       saveTimer = window.setTimeout(() => save(), 900);
-    }
-    async function conflict() {
-      setStatus('Conflito', 'error');
-      const keep = await confirmDialog({
-        title: 'Outra pessoa salvou esta página',
-        message: 'Enquanto você editava, alguém salvou uma versão mais nova. Salvar a sua por cima? (A versão da outra pessoa fica no histórico.) Se preferir, cancele e recarregue a página.',
-        confirmLabel: 'Salvar a minha por cima',
-        danger: true,
-      });
-      if (keep) {
-        const fresh = await data.pages.get(org.id, p.id).catch(() => null);
-        if (fresh) updatedAt = fresh.updatedAt;
-        dirty = true;
-        save(true);
-      } else setStatus('Não salvo — recarregue', 'error');
     }
 
     // Editor ----------------------------------------------------------------------------------
@@ -854,7 +893,11 @@ export async function render(ctx) {
     const editor = createEditor(/** @type {HTMLElement} */ ($('[data-editor]', main)), {
       blocks: p.content,
       readOnly,
-      onChange: () => schedule(),
+      onChange: () => {
+        typedAt = Date.now();
+        schedule();
+        queueLive();
+      },
       ctx: {
         mentionItems: (q) => {
           const n = normalize(q);
@@ -1024,6 +1067,7 @@ export async function render(ctx) {
     titleEl.addEventListener('input', () => {
       title = (titleEl.textContent ?? '').replace(/\s+/g, ' ').slice(0, 200);
       schedule();
+      queueLive();
     }, { signal });
     titleEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
@@ -1049,60 +1093,173 @@ export async function render(ctx) {
       beat = window.setInterval(() => heartbeat(true), 30_000);
     }
 
-    // Tempo real: bolinhas de quem está vendo e o conteúdo da outra pessoa aparecendo ao vivo ---------
+    // Tempo real ---------------------------------------------------------------------------------
+    // 1) Sala da página: as bolinhas de quem está vendo e, enquanto alguém digita, só os blocos que mudaram
+    //    vão direto para as outras telas (~0,1 s), antes mesmo de salvar. Cada tela junta bloco a bloco.
+    // 2) Quando alguém salva, as outras telas leem a versão do servidor e juntam com a delas (resync):
+    //    o que você mudou e ainda não salvou fica; o resto vem do servidor. Conflito nunca vira diálogo.
     const viewersEl = /** @type {HTMLElement} */ ($('[data-viewers]', main));
     const liveLock = /** @type {HTMLElement} */ ($('[data-live-lock]', main));
     const meName = memberName(user?.id ?? null) || user?.name || 'Você';
-    const stopPresence = data.pages.presence(org.id, p.id, { id: user?.id ?? '', name: meName }, (viewers) => drawViewers(viewersEl, viewers, user?.id ?? ''));
+    let editingTimer = 0;
+    /** "Fulano também está editando" (some sozinho depois de uns segundos sem ninguém digitar). @param {string | null} name */
+    const showEditing = (name) => {
+      if (!liveLock || p.archivedAt) return;
+      liveLock.hidden = !name;
+      setHtml(liveLock, name ? html`<strong>${name} também está editando.</strong> Vocês escrevem juntos: o que cada um digita aparece na hora para o outro.` : html``);
+    };
+    const room = data.pages.room(org.id, p.id, { id: user?.id ?? '', name: meName }, {
+      onViewers: (viewers) => {
+        drawViewers(viewersEl, viewers, user?.id ?? '');
+        if (!viewers.some((v) => v.id && v.id !== user?.id)) showEditing(null); // ficou só você
+      },
+      onMessage: (m) => onLive(m),
+    });
+    /** Blocos que você mudou desde a última gravação (num resync, eles ficam com a sua versão). */
+    const myEdits = new Set();
+    let liveSendTimer = 0;
+    let liveSentAt = 0;
+    let sentTitle = title;
+    function queueLive() {
+      if (readOnly || liveSendTimer) return;
+      liveSendTimer = window.setTimeout(sendLive, Math.max(0, 120 - (Date.now() - liveSentAt)));
+    }
+    function sendLive() {
+      liveSendTimer = 0;
+      liveSentAt = Date.now();
+      if (signal.aborted || readOnly) return;
+      const now = editor.getBlocks();
+      const patch = diffBlocks(sent, now);
+      if (patch) {
+        for (const b of patch.upsert) myEdits.add(b.id);
+        for (const id of patch.removed) myEdits.add(id);
+        room.send({ t: 'blocks', from: meName, ...patch });
+        sent = now;
+      }
+      if (title !== sentTitle) {
+        room.send({ t: 'title', from: meName, title });
+        sentTitle = title;
+      }
+    }
+    const renameInTree = () => {
+      const meta_ = byId.get(p.id);
+      if (meta_ && meta_.title !== title) {
+        meta_.title = title;
+        drawTree();
+      }
+    };
+    /**
+     * Aplica um remendo de outra pessoa sem atropelar o que é seu: o bloco em que você está digitando agora e
+     * os que `mine` diz que são seus ficam como estão. Devolve se algum ficou com a sua versão.
+     * @param {import('../../core/live-merge.js').BlockPatch} patch @param {(b: import('../../core/blocks.js').Block | undefined, id: string) => boolean} mine
+     */
+    function takeRemote(patch, mine) {
+      const local = editor.getBlocks();
+      const byLocal = new Map(local.map((b) => [b.id, b]));
+      const active = editor.activeId();
+      const keep = (/** @type {string} */ id) => (id === active && Date.now() - typedAt < 1500) || mine(byLocal.get(id), id);
+      const applied = {
+        order: patch.order,
+        upsert: patch.upsert.filter((b) => !(byLocal.has(b.id) && keep(b.id))),
+        removed: patch.removed.filter((id) => !keep(id)),
+      };
+      editor.applyRemote(applyBlockPatch(local, applied), applied);
+      return applied.upsert.length < patch.upsert.length || applied.removed.length < patch.removed.length;
+    }
+    /** Chegou o que outra pessoa mexeu agora. @param {any} m */
+    function onLive(m) {
+      if (signal.aborted || !m || typeof m !== 'object') return;
+      const who = typeof m.from === 'string' && m.from ? m.from : 'Outra pessoa';
+      showEditing(who);
+      clearTimeout(editingTimer);
+      editingTimer = window.setTimeout(() => showEditing(null), 6000);
+      if (m.t === 'blocks' && Array.isArray(m.order) && Array.isArray(m.upsert) && Array.isArray(m.removed)) {
+        const patch = { order: m.order.map(String), upsert: normalizeBlocks(m.upsert), removed: m.removed.map(String) };
+        const known = new Map(sent.map((b) => [b.id, b]));
+        // O seu vale no que você mudou e ainda não foi para os outros.
+        const kept = takeRemote(patch, (b, id) => Boolean(b) && !sameValue(b, known.get(id)));
+        sent = applyBlockPatch(sent, patch);
+        if (kept) queueLive(); // a sua versão segue para os outros
+        return;
+      }
+      if (m.t === 'title' && typeof m.title === 'string' && document.activeElement !== titleEl) {
+        title = m.title.slice(0, 200);
+        sentTitle = title;
+        titleEl.textContent = title;
+        document.title = `${pageTitle({ title })} · Caderno — DUMTech Master`;
+        renameInTree();
+      }
+    }
+    /** @type {Promise<void> | null} */
+    let resyncing = null;
+    /** Alguém salvou: lê a versão do servidor e junta com a desta tela. */
+    function resync() {
+      resyncing ??= (async () => {
+        const fresh = await data.pages.get(org.id, p.id).catch(() => null);
+        if (!fresh || signal.aborted || fresh.updatedAt === updatedAt) return;
+        const server = normalizeBlocks(fresh.content);
+        const patch = diffBlocks(base, server);
+        updatedAt = fresh.updatedAt;
+        if (patch) {
+          const known = new Map(sent.map((b) => [b.id, b]));
+          const kept = takeRemote(patch, (b, id) => myEdits.has(id) || (Boolean(b) && !sameValue(b, known.get(id))));
+          sent = applyBlockPatch(sent, patch);
+          if (kept) queueLive();
+        }
+        base = server;
+        // Título, ícone, propriedades e reunião: vale o do servidor no que você não mexeu.
+        if (title === baseTitle && fresh.title !== title && document.activeElement !== titleEl) {
+          title = fresh.title;
+          sentTitle = title;
+          titleEl.textContent = title;
+          renameInTree();
+        }
+        baseTitle = fresh.title;
+        const serverMeta = stableKey({ icon: fresh.icon, iconColor: fresh.iconColor ?? '', props: fresh.props ?? {}, meeting: fresh.meeting ?? null });
+        const myMeta = stableKey({ icon: iconValue, iconColor, props, meeting: meeting ?? null });
+        if (myMeta === baseMeta && serverMeta !== myMeta) {
+          iconValue = fresh.icon;
+          iconColor = fresh.iconColor ?? '';
+          props = { ...(fresh.props ?? {}) };
+          meeting = fresh.meeting;
+          const iconBtn = $('[data-page="icon"]', main);
+          if (iconBtn) setHtml(iconBtn, pageIcon({ icon: iconValue, kind: p.kind, iconColor }));
+          drawMeta();
+          drawProps();
+          drawBelow();
+        }
+        baseMeta = serverMeta;
+      })().finally(() => {
+        resyncing = null;
+      });
+      return resyncing;
+    }
     let pageLiveTimer = 0;
     const stopPageLive = data.pages.live(org.id, (ev) => {
-      if (ev.table !== 'pages' || ev.id !== p.id) return;
+      if (ev.table !== 'pages' || ev.id !== p.id || ev.beat) return;
       clearTimeout(pageLiveTimer);
-      pageLiveTimer = window.setTimeout(() => adoptRemote(ev.event === 'DELETE'), 300);
-    });
-    /** Adota a versão nova que a outra pessoa salvou (ou avisa que a página saiu). @param {boolean} deleted */
-    async function adoptRemote(deleted) {
-      if (signal.aborted) return;
-      if (deleted) {
+      if (ev.event === 'DELETE') {
         setStatus('Página removida', 'error');
         if (liveLock) {
           liveLock.hidden = false;
-          liveLock.innerHTML = '<strong>Esta página foi removida por outra pessoa.</strong> O que você escrever aqui não será salvo.';
+          setHtml(liveLock, html`<strong>Esta página foi removida por outra pessoa.</strong> O que você escrever aqui não será salvo.`);
         }
         return;
       }
-      const fresh = await data.pages.get(org.id, p.id).catch(() => null);
-      if (!fresh || signal.aborted) return;
-      // Aviso ao vivo de que outra pessoa também está editando (sem travar: cada um edita e vê o do outro).
-      const other = fresh.editingBy && fresh.editingBy !== user?.id && fresh.editingAt && Date.now() - Date.parse(fresh.editingAt) < LOCK_MS ? fresh.editingName || 'Outra pessoa' : null;
-      if (liveLock && !p.archivedAt) {
-        liveLock.hidden = !other;
-        if (other) liveLock.innerHTML = `<strong>${other} também está editando agora.</strong> Vocês veem as mudanças um do outro assim que cada um salva.`;
-      }
-      if (fresh.updatedAt === updatedAt) return; // só mudou o "editando": nada de novo no conteúdo
-      if (dirty || saving) {
-        setStatus(`${fresh.editorName || 'Alguém'} salvou — a sua continua`, 'warn');
-        return;
-      }
-      updatedAt = fresh.updatedAt;
-      title = fresh.title;
-      if (document.activeElement !== titleEl) titleEl.textContent = title;
-      iconValue = fresh.icon;
-      iconColor = fresh.iconColor ?? '';
-      props = { ...(fresh.props ?? {}) };
-      meeting = fresh.meeting;
-      editor.setBlocks(fresh.content);
-      const iconBtn = $('[data-page="icon"]', main);
-      if (iconBtn) setHtml(iconBtn, pageIcon({ icon: iconValue, kind: p.kind, iconColor }));
-      drawMeta();
-      drawProps();
-      drawBelow();
-      setStatus(`Atualizado por ${fresh.editorName || 'outra pessoa'}`);
-    }
+      const later = () => {
+        if (signal.aborted) return;
+        if (saving) pageLiveTimer = window.setTimeout(later, 300); // a sua gravação termina primeiro
+        else resync();
+      };
+      pageLiveTimer = window.setTimeout(later, 250);
+    });
     signal.addEventListener('abort', () => {
       clearTimeout(pageLiveTimer);
+      clearTimeout(liveSendTimer);
+      clearTimeout(editingTimer);
+      if (liveSendTimer) sendLive();
       stopPageLive();
-      stopPresence();
+      room.stop();
     });
 
     // Barra de cima -------------------------------------------------------------------------------
@@ -1126,16 +1283,6 @@ export async function render(ctx) {
           editor.append(textToBlocks(text));
           save(true);
           toast('Texto ditado inserido no fim da página.', 'success');
-        }
-        if (action === 'unlock') {
-          readOnly = false;
-          editor.setReadOnly(false);
-          titleEl.contentEditable = 'true';
-          /** @type {HTMLButtonElement} */ ($('[data-page="icon"]', main)).disabled = false;
-          $('[data-lock]', main)?.remove();
-          setStatus('Salvo');
-          heartbeat(true);
-          beat = window.setInterval(() => heartbeat(true), 30_000);
         }
         if (action === 'restore') {
           await data.pages.archive(org.id, p.id, false);

@@ -11,6 +11,7 @@ import {
   runsText, runsLength, plainRuns, listNumbers, hiddenIds, blockSpan, textToBlocks, safeHref, normalizeBlocks,
 } from '../../core/blocks.js';
 import { fold } from '../../core/minutes.js';
+import { applyBlockPatch, sameValue } from '../../core/live-merge.js';
 import { formatBytes } from '../../core/workspace.js';
 import { formatDate } from '../../shared/utils/format.js';
 
@@ -176,13 +177,20 @@ export function createEditor(host, { blocks: initial, readOnly = false, ctx, onC
   /** @type {Block[]} */
   let blocks = normalizeBlocks(initial);
   let ro = readOnly;
-  /** @type {string[]} */
+  /** Histórico: o estado guardado (JSON) e quantas mudanças de fora já tinham chegado. @type {{ s: string, seq: number }[]} */
   const past = [];
-  /** @type {string[]} */
+  /** @type {{ s: string, seq: number }[]} */
   const future = [];
   let stable = JSON.stringify(blocks);
   let lastTyping = 0;
   let composing = false;
+  // Tempo real: o que chegou de outra pessoa fica anotado; desfazer/refazer reaplica por cima, para o
+  // Ctrl+Z voltar só o que VOCÊ fez (nunca apaga o trabalho do outro).
+  let remoteSeq = 0;
+  /** @type {{ seq: number, patch: import('../../core/live-merge.js').BlockPatch }[]} */
+  let remoteLog = [];
+  /** @type {{ next: Block[], patch: import('../../core/live-merge.js').BlockPatch | null } | null} */
+  let remoteWaiting = null;
   /** @type {{ el: HTMLElement, kind: 'slash' | 'mention' | 'block', items: any[], index: number, blockId: string, query: string, noSlash?: boolean } | null} */
   let menu = null;
   /** @type {HTMLElement | null} */
@@ -259,7 +267,46 @@ export function createEditor(host, { blocks: initial, readOnly = false, ctx, onC
     const numbers = listNumbers(blocks);
     const hidden = hiddenIds(blocks);
     host.innerHTML = blocks.map((b) => blockHtml(b, numbers, hidden)).join('') || (ro ? '<p class="ed-empty">Página vazia.</p>' : '');
-    for (const img of /** @type {HTMLImageElement[]} */ ([...host.querySelectorAll('img[data-path]')])) {
+    loadImages(host);
+  }
+
+  /**
+   * Redesenha só os blocos que mudaram (o que chegou de outra pessoa). O bloco em que você está digitando
+   * não é tocado, então o cursor fica onde estava. @param {Block[]} old  os blocos antes da mudança
+   */
+  function reconcile(old) {
+    const rows = /** @type {HTMLElement[]} */ ([...host.children]);
+    if (!blocks.length || rows.some((el) => !el.dataset.id)) return render();
+    const numbers = listNumbers(blocks);
+    const hidden = hiddenIds(blocks);
+    const oldNumbers = listNumbers(old);
+    const oldHidden = hiddenIds(old);
+    const oldById = new Map(old.map((b) => [b.id, b]));
+    const shown = new Map(rows.map((el) => [String(el.dataset.id), el]));
+    /** @type {Element | null} */
+    let prev = null;
+    for (const b of blocks) {
+      let el = shown.get(b.id) ?? null;
+      shown.delete(b.id);
+      const before = oldById.get(b.id);
+      if (!el || !before || !sameValue(before, b) || oldNumbers.get(b.id) !== numbers.get(b.id) || oldHidden.has(b.id) !== hidden.has(b.id)) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = blockHtml(b, numbers, hidden);
+        const fresh = /** @type {HTMLElement} */ (tpl.content.firstElementChild);
+        if (el) el.replaceWith(fresh);
+        el = fresh;
+        loadImages(el);
+      }
+      const want = prev ? prev.nextElementSibling : host.firstElementChild;
+      if (want !== el) host.insertBefore(el, want);
+      prev = el;
+    }
+    for (const el of shown.values()) el.remove();
+  }
+
+  /** @param {Element} root */
+  function loadImages(root) {
+    for (const img of /** @type {HTMLImageElement[]} */ ([...root.querySelectorAll('img[data-path]')])) {
       const path = String(img.dataset.path);
       const cached = urlCache.get(path);
       if (cached && cached.at > Date.now() - 90_000) img.src = cached.url;
@@ -291,9 +338,16 @@ export function createEditor(host, { blocks: initial, readOnly = false, ctx, onC
     return { id, offset: text ? selectionIn(text)?.start ?? 0 : 0 };
   };
   const remember = () => {
-    past.push(JSON.stringify({ blocks: JSON.parse(stable), caret: caretNow() }));
+    past.push({ s: JSON.stringify({ blocks: JSON.parse(stable), caret: caretNow() }), seq: remoteSeq });
     if (past.length > 100) past.shift();
     future.length = 0;
+    trimRemoteLog();
+  };
+  /** Esquece o que chegou de fora antes do passo mais antigo do histórico (ninguém volta para lá). */
+  const trimRemoteLog = () => {
+    if (!remoteLog.length) return;
+    const oldest = Math.min(...past.map((e) => e.seq), ...future.map((e) => e.seq), remoteSeq);
+    remoteLog = remoteLog.filter((r) => r.seq > oldest);
   };
   const changed = () => {
     stable = JSON.stringify(blocks);
@@ -307,13 +361,16 @@ export function createEditor(host, { blocks: initial, readOnly = false, ctx, onC
     changed();
     if (focus) focusBlock(focus.id, focus.at ?? 'end');
   }
-  /** @param {string[]} from @param {string[]} to */
+  /** @param {{ s: string, seq: number }[]} from @param {{ s: string, seq: number }[]} to */
   function travel(from, to) {
     const entry = from.pop();
     if (!entry) return;
-    to.push(JSON.stringify({ blocks: JSON.parse(stable), caret: caretNow() }));
-    const state = JSON.parse(entry);
-    blocks = state.blocks;
+    to.push({ s: JSON.stringify({ blocks: JSON.parse(stable), caret: caretNow() }), seq: remoteSeq });
+    const state = JSON.parse(entry.s);
+    // O que chegou de outra pessoa depois daquele passo continua: volta só o que você fez.
+    let restored = /** @type {Block[]} */ (state.blocks);
+    for (const r of remoteLog) if (r.seq > entry.seq) restored = applyBlockPatch(restored, r.patch);
+    blocks = restored;
     render();
     changed();
     if (state.caret?.id && indexOf(state.caret.id) >= 0) focusBlock(state.caret.id, state.caret.offset);
@@ -1080,14 +1137,25 @@ export function createEditor(host, { blocks: initial, readOnly = false, ctx, onC
   on(host, 'dragstart', onDragStart);
   on(host, 'dragover', onDragOver);
   on(host, 'drop', onDrop);
+  /** Aplica o que chegou de fora enquanto você compunha um acento ou arrastava um bloco. */
+  const flushRemote = () => {
+    if (!remoteWaiting) return;
+    const { patch } = remoteWaiting;
+    // A lista que chegou foi montada antes do que você terminou agora: reaplica o remendo sobre a sua.
+    const next = patch ? applyBlockPatch(normalizeBlocks(blocks), patch) : remoteWaiting.next;
+    remoteWaiting = null;
+    api.applyRemote(next, patch);
+  };
   on(host, 'dragend', () => {
     dragId = null;
     render();
+    flushRemote();
   });
   on(host, 'compositionstart', () => (composing = true));
   on(host, 'compositionend', (/** @type {Event} */ e) => {
     composing = false;
     onInput(e);
+    flushRemote();
   });
   on(document, 'click', (/** @type {MouseEvent} */ e) => {
     const t = /** @type {HTMLElement} */ (e.target);
@@ -1105,7 +1173,7 @@ export function createEditor(host, { blocks: initial, readOnly = false, ctx, onC
 
   render();
 
-  return {
+  const api = {
     getBlocks: () => normalizeBlocks(blocks),
     /** @param {Block[]} next */
     setBlocks(next) {
@@ -1114,6 +1182,36 @@ export function createEditor(host, { blocks: initial, readOnly = false, ctx, onC
       if (!blocks.length && !ro) blocks = [makeBlock('p')];
       render();
       changed();
+    },
+    /**
+     * Mudança que chegou de outra pessoa (tempo real): troca só os blocos que mudaram, mantém o cursor de quem
+     * está digitando, não entra no desfazer e não dispara onChange (quem mudou é quem salva).
+     * Durante uma composição (acentos, teclado do celular) ou arrastando um bloco, espera terminar.
+     * @param {Block[]} next  a lista inteira já junta  @param {import('../../core/live-merge.js').BlockPatch | null} [patch]  o que foi aplicado
+     */
+    applyRemote(next, patch = null) {
+      if (composing || dragId) {
+        remoteWaiting = { next, patch: remoteWaiting?.patch && patch ? { order: patch.order, upsert: [...remoteWaiting.patch.upsert, ...patch.upsert], removed: [...remoteWaiting.patch.removed, ...patch.removed] } : patch };
+        return;
+      }
+      remoteWaiting = null;
+      const caret = caretNow();
+      const hadFocus = Boolean(caret.id) && host.contains(document.activeElement);
+      const old = normalizeBlocks(blocks);
+      blocks = normalizeBlocks(next);
+      if (!blocks.length && !ro) blocks = [makeBlock('p')];
+      stable = JSON.stringify(blocks);
+      if (patch && (patch.upsert.length || patch.removed.length)) {
+        remoteLog.push({ seq: ++remoteSeq, patch });
+        if (!past.length && !future.length) remoteLog = [];
+      }
+      reconcile(old);
+      if (hadFocus && caret.id && !host.contains(document.activeElement) && indexOf(caret.id) >= 0) focusBlock(caret.id, caret.offset);
+    },
+    /** O bloco em que o cursor está agora (ou null). */
+    activeId() {
+      const el = /** @type {HTMLElement | null} */ (document.activeElement?.closest?.('.ed-b') ?? null);
+      return el && host.contains(el) ? el.dataset.id ?? null : null;
     },
     /** @param {Block[]} list */
     append(list) {
@@ -1138,4 +1236,5 @@ export function createEditor(host, { blocks: initial, readOnly = false, ctx, onC
       hideToolbar();
     },
   };
+  return api;
 }

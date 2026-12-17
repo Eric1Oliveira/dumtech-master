@@ -214,8 +214,9 @@ function pageRow(input) {
 // Tempo real do Caderno -------------------------------------------------------------------------
 // Um canal único por organização, compartilhado por todas as telas abertas. Recebe por dois caminhos:
 // (1) broadcast — toda gravação avisa a equipe na hora, sem depender de configuração do banco; e
-// (2) postgres_changes — se o Realtime das tabelas estiver ligado (migration 20261217). Qualquer um
-// basta; quando os dois chegam, a tela junta num refresh só. Assim o tempo real funciona de imediato.
+// (2) postgres_changes nas tarefas (migration 20261217) — pega também o que muda por fora do Caderno, como o
+// checklist criado junto com um projeto. As páginas não vêm por aqui: o conteúdo é grande, e o que cada um
+// digita já vai direto entre as telas (pages.room). Quando os dois caminhos chegam, a tela junta num só.
 /** @type {Map<string, { channel: any, handlers: Set<(change: any) => void> }>} */
 const cadernoSync = new Map();
 async function cadernoChannel(/** @type {string} */ orgId) {
@@ -228,19 +229,17 @@ async function cadernoChannel(/** @type {string} */ orgId) {
   channel.on('broadcast', { event: 'change' }, (/** @type {any} */ msg) => {
     for (const h of handlers) h(msg.payload);
   });
-  for (const table of ['pages', 'tasks']) {
-    channel.on('postgres_changes', { event: '*', schema: 'public', table, filter: `org_id=eq.${orgId}` }, (/** @type {any} */ p) => {
-      const row = p.new && Object.keys(p.new).length ? p.new : p.old;
-      for (const h of handlers) h({ table, event: p.eventType, id: row?.id ?? null });
-    });
-  }
+  channel.on('postgres_changes', { event: '*', schema: 'public', table: 'tasks', filter: `org_id=eq.${orgId}` }, (/** @type {any} */ p) => {
+    const row = p.new && Object.keys(p.new).length ? p.new : p.old;
+    for (const h of handlers) h({ table: 'tasks', event: p.eventType, id: row?.id ?? null });
+  });
   channel.subscribe();
   entry = { channel, handlers };
   cadernoSync.set(orgId, entry);
   return entry;
 }
 /** Avisa a equipe que algo do Caderno mudou (broadcast; não espera confirmação). */
-function notifyCaderno(/** @type {string} */ orgId, /** @type {{ table: string, event: string, id: string | null }} */ change) {
+function notifyCaderno(/** @type {string} */ orgId, /** @type {{ table: string, event: string, id: string | null, beat?: boolean }} */ change) {
   cadernoChannel(orgId).then((entry) => entry.channel.send({ type: 'broadcast', event: 'change', payload: change })).catch(() => {});
 }
 
@@ -991,7 +990,7 @@ export const supabaseBackend = {
     async heartbeat(orgId, id, on) {
       const sb = await getClient();
       unwrap(await sb.rpc('page_heartbeat', { p_id: id, p_on: on }));
-      notifyCaderno(orgId, { table: 'pages', event: 'UPDATE', id }); // o "também está editando" aparece na hora
+      notifyCaderno(orgId, { table: 'pages', event: 'UPDATE', id, beat: true }); // só o "também está editando": listas ignoram
     },
     async versions(orgId, pageId) {
       const sb = await getClient();
@@ -1030,25 +1029,43 @@ export const supabaseBackend = {
       };
     },
 
-    /** Presença: quem está vendo a mesma página/meta agora. onSync recebe a lista (inclui você). */
-    presence(orgId, topic, me, onSync) {
+    /**
+     * Sala ao vivo de uma página ou meta: quem está vendo agora (presença) e o que cada um mexe, direto de tela
+     * para tela, antes mesmo de salvar (broadcast). send não espera nada: se a sala ainda não abriu ou a mensagem
+     * é grande demais, a gravação normal leva a mudança logo depois.
+     */
+    room(orgId, pageId, me, { onViewers, onMessage }) {
       /** @type {any} */
       let channel = null;
       let stopped = false;
+      // Cada aba é uma presença (a mesma pessoa em duas abas também se vê ao vivo); a bolinha é por pessoa.
+      const key = `${me.id || 'anon'}|${Math.random().toString(36).slice(2, 10)}`;
+      let alone = true;
       getClient().then((sb) => {
         if (stopped) return;
-        channel = sb.channel(`presenca:${orgId}:${topic}`, { config: { presence: { key: me.id || 'anon' } } });
+        channel = sb.channel(`presenca:${orgId}:${pageId}`, { config: { presence: { key }, broadcast: { self: false } } });
         channel.on('presence', { event: 'sync' }, () => {
           const state = channel.presenceState();
-          onSync(Object.keys(state).map((key) => ({ id: key, name: state[key][0]?.name ?? '' })));
+          const keys = Object.keys(state);
+          alone = keys.every((k) => k === key);
+          onViewers(keys.map((k) => ({ id: k.split('|')[0], name: state[k][0]?.name ?? '' })));
         });
+        channel.on('broadcast', { event: 'op' }, (/** @type {any} */ msg) => onMessage(msg.payload));
         channel.subscribe((/** @type {string} */ status) => {
           if (status === 'SUBSCRIBED') channel.track({ name: me.name });
         });
       }).catch(() => {});
-      return () => {
-        stopped = true;
-        if (channel) getClient().then((sb) => sb.removeChannel(channel)).catch(() => {});
+      return {
+        send(payload) {
+          if (stopped || alone || channel?.state !== 'joined') return; // sozinho na página: nada a mandar
+          const body = JSON.stringify(payload);
+          if (body.length > 200_000) return; // limite do Realtime: a gravação leva
+          channel.send({ type: 'broadcast', event: 'op', payload }).catch(() => {});
+        },
+        stop() {
+          stopped = true;
+          if (channel) getClient().then((sb) => sb.removeChannel(channel)).catch(() => {});
+        },
       };
     },
   },

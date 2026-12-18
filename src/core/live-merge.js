@@ -75,6 +75,23 @@ export function mergeList(base, mine, theirs, keyOf = (/** @type {any} */ x) => 
   return order.map((id) => /** @type {T} */ (out.get(id)));
 }
 
+/**
+ * Põe a lista nova do servidor dentro da lista que as telas já usam, sem trocar os objetos: quem guardou uma
+ * tarefa (o painel aberto, a página) continua com ela e já vê o que mudou. Ordem e quem entrou/saiu: do servidor.
+ * @template {{ id: string }} T
+ * @param {T[]} list  muda no lugar
+ * @param {T[]} fresh
+ */
+export function mergeById(list, fresh) {
+  const old = new Map(list.map((x) => [x.id, x]));
+  const next = fresh.map((f) => {
+    const o = old.get(f.id);
+    return o ? Object.assign(o, f) : f;
+  });
+  list.splice(0, list.length, ...next);
+  return list;
+}
+
 // Metas ---------------------------------------------------------------------------------------------
 
 /**

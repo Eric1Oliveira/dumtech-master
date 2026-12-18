@@ -1,5 +1,5 @@
 // Página do projeto (#/projects/<id>): a etapa e o próximo passo no topo; depois o que importa em cada
-// etapa — proposta, construção (checklist), no ar, quem paga, quanto dá e o que o projeto usa.
+// etapa — proposta, construção (checklist), publicado (manutenção e no ar), quem paga, quanto dá e o que o projeto usa.
 
 import { html, setHtml, $, bindActions } from '../../shared/utils/dom.js';
 import { formatDate, formatMoney, formatMonth, formatInteger, formatRelative } from '../../shared/utils/format.js';
@@ -78,7 +78,7 @@ export async function renderProjectPage({ root, module, signal }, id) {
     const sections = {
       proposal: () => [proposalPanel(s), notebookPanel(), kitPanel(), subsPanel(), filesPanel()],
       building: () => [checklistPanel(), notebookPanel(), kitPanel(), subsPanel(), filesPanel(), s.proposals.length ? proposalPanel(s) : ''],
-      live: () => [uptimePanel(), subsPanel(), moneyPanel(s), notebookPanel(), kitPanel(), entriesPanel(), filesPanel(), s.tasks.length ? checklistPanel(true) : '', s.proposals.length ? proposalPanel(s) : ''],
+      live: () => [upkeepPanel(), uptimePanel(), subsPanel(), moneyPanel(s), notebookPanel(), kitPanel(), entriesPanel(), filesPanel(), s.proposals.length ? proposalPanel(s) : ''],
       ended: () => [subsPanel(), notebookPanel(), kitPanel(), entriesPanel(), filesPanel(), s.proposals.length ? proposalPanel(s) : ''],
     };
     setHtml(
@@ -116,37 +116,54 @@ export async function renderProjectPage({ root, module, signal }, id) {
   };
 
   // Seções ---------------------------------------------------------------------------
-  const checklistPanel = (collapsed = false) => {
+  /** Uma tarefa do projeto (checklist da construção ou manutenção). @param {Project['tasks'][number]} t */
+  const taskItem = (t) => html`<li class="checklist__item ${t.status === 'done' ? 'is-done' : ''}">
+      <label class="checklist__check">
+        <input type="checkbox" data-action="toggle-task" data-task="${t.id}" ${t.status === 'done' ? html`checked` : ''} ${manageTasks ? '' : html`disabled`}>
+        <span>${t.title}</span>
+      </label>
+      <span class="checklist__meta">${[t.assigneeName, t.dueDate ? `até ${formatDate(t.dueDate)}` : ''].filter(Boolean).join(' · ')}</span>
+      ${manageTasks
+        ? html`<span class="row-actions">
+            <button type="button" class="icon-btn icon-btn--sm" data-action="edit-task" data-task="${t.id}" aria-label="Editar ${t.title}" title="Editar">${icon('edit')}</button>
+            <button type="button" class="icon-btn icon-btn--sm" data-action="remove-task" data-task="${t.id}" aria-label="Excluir ${t.title}" title="Excluir">${icon('trash')}</button>
+          </span>`
+        : ''}
+      ${t.description ? html`<p class="checklist__note">${t.description}</p>` : ''}
+    </li>`;
+
+  const checklistPanel = () => {
     const s = /** @type {Project} */ (p);
     const { total, done } = s.progress;
-    const body = html`<progress class="progress" max="${Math.max(total, 1)}" value="${done}" aria-label="Checklist: ${done} de ${total} feitas"></progress>
-      ${s.tasks.length
-        ? html`<ul class="checklist">
-            ${s.tasks.map(
-              (t) => html`<li class="checklist__item ${t.status === 'done' ? 'is-done' : ''}">
-                <label class="checklist__check">
-                  <input type="checkbox" data-action="toggle-task" data-task="${t.id}" ${t.status === 'done' ? html`checked` : ''} ${manageTasks ? '' : html`disabled`}>
-                  <span>${t.title}</span>
-                </label>
-                <span class="checklist__meta">${[t.assigneeName, t.dueDate ? `até ${formatDate(t.dueDate)}` : ''].filter(Boolean).join(' · ')}</span>
-                ${manageTasks
-                  ? html`<span class="row-actions">
-                      <button type="button" class="icon-btn icon-btn--sm" data-action="edit-task" data-task="${t.id}" aria-label="Editar ${t.title}" title="Editar">${icon('edit')}</button>
-                      <button type="button" class="icon-btn icon-btn--sm" data-action="remove-task" data-task="${t.id}" aria-label="Excluir ${t.title}" title="Excluir">${icon('trash')}</button>
-                    </span>`
-                  : ''}
-              </li>`,
-            )}
-          </ul>`
-        : emptyState({ title: 'Sem tarefas', text: 'Adicione o que falta para publicar.', compact: true })}`;
-    const head = html`<header class="panel__head">
+    return html`<section class="panel" aria-labelledby="build-title">
+      <header class="panel__head">
         <div><h2 class="panel__title" id="build-title">Construção</h2>
           <p class="panel__hint">${done} de ${total} feita${total === 1 ? '' : 's'}${s.product.dueDate ? ` · prazo ${formatDate(s.product.dueDate)}` : ''}</p></div>
-        ${manageTasks && !collapsed ? html`<button type="button" class="btn btn--secondary btn--sm" data-action="new-task">${icon('plus')}<span>Tarefa</span></button>` : ''}
-      </header>`;
-    return collapsed
-      ? html`<details class="panel panel--details"><summary class="panel__summary">${head}</summary>${body}</details>`
-      : html`<section class="panel" aria-labelledby="build-title">${head}${body}</section>`;
+        ${manageTasks ? html`<button type="button" class="btn btn--secondary btn--sm" data-action="new-task">${icon('plus')}<span>Tarefa</span></button>` : ''}
+      </header>
+      <progress class="progress" max="${Math.max(total, 1)}" value="${done}" aria-label="Checklist: ${done} de ${total} feitas"></progress>
+      ${s.tasks.length
+        ? html`<ul class="checklist">${s.tasks.map(taskItem)}</ul>`
+        : emptyState({ title: 'Sem tarefas', text: 'Adicione o que falta para publicar.', compact: true })}
+    </section>`;
+  };
+
+  /** Publicado: ajustes e manutenções que surgem (e o que sobrou da construção). Abertas na frente; feitas recolhidas. */
+  const upkeepPanel = () => {
+    const s = /** @type {Project} */ (p);
+    const open = s.tasks.filter((t) => t.status !== 'done');
+    const done = s.tasks.filter((t) => t.status === 'done');
+    return html`<section class="panel" aria-labelledby="upkeep-title">
+      <header class="panel__head">
+        <div><h2 class="panel__title" id="upkeep-title">Tarefas e manutenção</h2>
+          <p class="panel__hint">${open.length ? `${open.length} aberta${open.length === 1 ? '' : 's'}` : 'Ajustes e manutenções que surgem depois de publicar'}</p></div>
+        ${manageTasks ? html`<button type="button" class="btn btn--secondary btn--sm" data-action="new-task">${icon('plus')}<span>Tarefa</span></button>` : ''}
+      </header>
+      ${open.length
+        ? html`<ul class="checklist">${open.map(taskItem)}</ul>`
+        : emptyState({ title: 'Nada pendente', text: manageTasks ? 'Surgiu um ajuste ou manutenção? Adicione com quem faz e o prazo.' : '', compact: true })}
+      ${done.length ? html`<details class="more"><summary>${done.length === 1 ? 'Ver a feita' : `Ver as ${done.length} feitas`}</summary><ul class="checklist">${done.map(taskItem)}</ul></details>` : ''}
+    </section>`;
   };
 
   const kitPanel = () => {
@@ -510,6 +527,7 @@ export async function renderProjectPage({ root, module, signal }, id) {
         { name: 'assigneeId', label: 'Quem faz', type: 'select', options: memberOptions(members, 'Ninguém ainda') },
         { name: 'dueDate', label: 'Prazo', type: 'date' },
         { name: 'status', label: 'Situação', type: 'select', options: TASK_STATUS.map((t) => ({ value: t.key, label: t.label })) },
+        { name: 'description', label: 'Observação', type: 'textarea', maxlength: 5000 },
       ],
       values: current ?? { status: 'todo' },
       submitLabel: current ? 'Salvar' : 'Adicionar',

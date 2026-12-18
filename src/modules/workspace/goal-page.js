@@ -11,7 +11,7 @@ import { today } from '../../core/validate.js';
 import { icon } from '../../shared/components/icons.js';
 import { openDialog } from '../../shared/components/dialog.js';
 import { toast, toastError } from '../../shared/components/feedback.js';
-import { taskPanel } from './views.js';
+import { taskPanel, syncTaskPanel } from './views.js';
 import {
   START, END, KIND_LABEL, normalizeGoal, newId, goalState, layoutGoal, addBranch, insertOnLink, joinTo, joinTargets,
   removePoints, updatePoint, setKind, unlink, childrenOf, loosePoints, ancestors, descendants, taskDiff,
@@ -19,7 +19,7 @@ import {
 } from '../../core/goals.js';
 import { projectOptions, projectValue, fromProjectValue, memberOptions } from './goals.js';
 import { drawViewers } from './live.js';
-import { mergeGoal, stableKey } from '../../core/live-merge.js';
+import { mergeGoal, stableKey, mergeById } from '../../core/live-merge.js';
 
 /** @typedef {import('./views.js').ViewCtx} ViewCtx */
 /** @typedef {import('../../core/goals.js').Goal} Goal */
@@ -158,6 +158,12 @@ export function renderGoal(main, ctx, page) {
    *   | { type: 'rename', id: string }}
    */
   let editing = null;
+  /** Quando a pessoa abriu um select do painel do ponto (o change fecha): redesenhar agora fecharia a lista. */
+  let pickingAt = 0;
+  document.addEventListener('pointerdown', (e) => {
+    if (/** @type {HTMLElement} */ (e.target).closest?.('.gpanel select')) pickingAt = Date.now();
+  }, { capture: true, signal });
+  document.addEventListener('change', () => (pickingAt = 0), { capture: true, signal });
   /** @type {HTMLElement | null} */
   let editorEl = null;
   let st = goalState(goal, tasksOf(), today());
@@ -314,7 +320,8 @@ export function renderGoal(main, ctx, page) {
     if (undoBtn) undoBtn.disabled = !past.length;
     if (redoBtn) redoBtn.disabled = !future.length;
     if (openId && (openId === START || pointOf(openId))) {
-      const typing = document.activeElement?.closest('.gpanel') && document.activeElement?.matches('input:not([type=checkbox]):not([type=radio]), textarea');
+      const a = document.activeElement;
+      const typing = a?.closest('.gpanel') && (a.matches('input:not([type=checkbox]):not([type=radio]), textarea') || (a.matches('select') && Date.now() - pickingAt < 10_000));
       if (!typing) panel(openId);
     }
     if (animateFrom) tween(animateFrom);
@@ -1797,12 +1804,19 @@ export function renderGoal(main, ctx, page) {
   }
   const taskSig = (/** @type {any[]} */ ts) => ts.filter((t) => t.pageId === page.id).map((t) => `${t.id}:${t.status}:${t.title}:${t.assigneeId}:${t.dueDate}`).sort().join('|');
   let lastTaskSig = taskSig(ctx.tasks);
+  /** As tarefas lidas vieram de antes de algo que esta tela gravou: lê de novo logo depois. */
+  let tasksStale = false;
   /** Lê a meta (e, se pedir, as tarefas) do servidor e junta com a desta tela. Devolve se conseguiu ler. */
   async function adoptServer(withTasks = false) {
     data.cache?.clear?.();
+    const writes = data.cache?.writes?.() ?? 0;
     const [fresh, freshTasks] = await Promise.all([data.pages.get(org.id, page.id), withTasks ? data.tasks.list(org.id).catch(() => null) : null]);
     if (signal.aborted || !fresh) return false;
-    if (freshTasks) ctx.tasks.splice(0, ctx.tasks.length, ...freshTasks);
+    tasksStale = Boolean(freshTasks) && (data.cache?.writes?.() ?? 0) !== writes;
+    if (freshTasks && !tasksStale) {
+      mergeById(ctx.tasks, freshTasks); // as mesmas tarefas, atualizadas: o painel aberto continua nelas
+      syncTaskPanel();
+    }
     page.updatedAt = fresh.updatedAt;
     page.props = fresh.props;
     page.productId = fresh.productId;
@@ -1829,9 +1843,11 @@ export function renderGoal(main, ctx, page) {
     return true;
   }
   let liveTimer = 0;
+  let retries = 0;
   const stopLive = data.pages.live(org.id, (ev) => {
     if (ev.beat || (ev.table === 'pages' && (ev.id !== page.id || ev.event === 'DELETE'))) return; // outra página: a árvore é cuidada pelo índice
     clearTimeout(liveTimer);
+    retries = 0;
     liveTimer = window.setTimeout(async function tryAdopt() {
       if (signal.aborted) return;
       if (busyNow()) {
@@ -1840,6 +1856,7 @@ export function renderGoal(main, ctx, page) {
       }
       await queue; // a sua gravação em andamento termina primeiro
       await adoptServer(true).catch(() => false);
+      if (tasksStale && ++retries < 5) liveTimer = window.setTimeout(tryAdopt, 400);
     }, 300);
   });
 

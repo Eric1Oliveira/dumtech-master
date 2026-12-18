@@ -29,12 +29,15 @@ const FRESH_READS = new Set([
 /**
  * @template {Record<string, any>} T
  * @param {T} backend
- * @returns {T & { cache: { clear: () => void } }}
+ * @returns {T & { cache: { clear: () => void, writes: () => number } }}
  */
 export function cached(backend) {
   /** @type {Map<string, { at: number, value: Promise<any> }>} */
   const memory = new Map();
   const clear = () => memory.clear();
+  // Quantas gravações desta tela terminaram: quem lê ao vivo compara antes e depois para saber se a leitura
+  // pode ter vindo de antes de algo que a própria tela acabou de mudar.
+  let writes = 0;
   const copy = (/** @type {any} */ v) => (v === null || typeof v !== 'object' ? v : structuredClone(v));
 
   /** @param {string} path @param {(...args: any[]) => any} fn @param {any} owner */
@@ -55,13 +58,14 @@ export function cached(backend) {
       try {
         return await fn.apply(owner, args);
       } finally {
+        writes += 1;
         clear(); // mudou alguma coisa: a próxima leitura vai ao servidor
       }
     };
   };
 
   /** @type {any} */
-  const out = { cache: { clear } };
+  const out = { cache: { clear, writes: () => writes } };
   for (const [group, value] of Object.entries(backend)) {
     if (value && typeof value === 'object') {
       out[group] = {};

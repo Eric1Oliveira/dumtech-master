@@ -47,6 +47,39 @@ const title = (/** @type {{ title: string }} */ p) => p.title.trim() || 'Sem tí
 const views = (/** @type {string} */ key) => localStorage.getItem(`dum.caderno.view.${key}`);
 const remember = (/** @type {string} */ key, /** @type {string} */ value) => localStorage.setItem(`dum.caderno.view.${key}`, value);
 
+/** Seletor que acha de novo o mesmo campo depois de redesenhar (tag + name + data-*). @param {Element} el */
+const fieldKey = (el) => {
+  const attrs = [...el.attributes].filter((a) => a.name === 'name' || a.name.startsWith('data-'));
+  return attrs.length ? `${el.tagName.toLowerCase()}${attrs.map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('')}` : null;
+};
+/**
+ * Tempo real: redesenha `el` com os dados novos sem atrapalhar quem está nele. O campo em que você digita volta
+ * com o mesmo texto e o cursor no mesmo ponto; a rolagem dos quadros e tabelas fica onde estava.
+ * @param {HTMLElement} el @param {() => void} draw
+ */
+export function redrawKeeping(el, draw) {
+  const active = document.activeElement;
+  const inside = active && active !== el && el.contains(active) ? active : null;
+  const text = inside instanceof HTMLTextAreaElement || (inside instanceof HTMLInputElement && (inside.type === 'text' || inside.type === 'search')) ? inside : null;
+  const typed = text ? { value: text.value, start: text.selectionStart, end: text.selectionEnd } : null;
+  const scrollers = () => /** @type {NodeListOf<HTMLElement>} */ (el.querySelectorAll('.kb, .table-wrap'));
+  const scrolls = [...scrollers()].map((s) => [s.scrollLeft, s.scrollTop]);
+  draw();
+  scrollers().forEach((s, i) => {
+    if (scrolls[i]) [s.scrollLeft, s.scrollTop] = scrolls[i];
+  });
+  if (!inside || document.activeElement === inside) return; // o que você usava não foi trocado
+  const key = fieldKey(inside);
+  const again = key ? el.querySelector(key) : null;
+  if (!(again instanceof HTMLElement)) return;
+  if (typed && (again instanceof HTMLInputElement || again instanceof HTMLTextAreaElement)) {
+    again.value = typed.value;
+    again.focus({ preventScroll: true });
+    again.setSelectionRange(typed.start, typed.end);
+    again.dispatchEvent(new Event('input', { bubbles: true })); // prévias e filtros que dependem do texto
+  } else again.focus({ preventScroll: true });
+}
+
 /** Barra segmentada (vista/filtro). @param {string} name @param {{ key: string, label: string, icon?: any }[]} items @param {string} current */
 const segmented = (name, items, current) => html`<div class="segmented nt-seg" role="tablist" aria-label="${name}">
   ${items.map((it) => html`<button type="button" role="tab" class="segmented__item" aria-selected="${it.key === current}" data-seg="${name}" data-key="${it.key}">${it.icon ? icon(it.icon) : ''}<span>${it.label}</span></button>`)}
@@ -177,6 +210,7 @@ export function renderProjects(main, ctx) {
     }
   });
   draw();
+  return draw;
 }
 
 /** Arrastar cartões entre colunas (HTML5 drag & drop). @param {HTMLElement} root @param {AbortSignal} signal @param {string} board @param {(id: string, col: string) => void} onDrop */
@@ -226,7 +260,7 @@ export function renderTasks(main, ctx, scope = {}) {
   let who = '';
   let prio = '';
   let month = today().slice(0, 7);
-  const projects = allProjects(ctx);
+  let projects = allProjects(ctx);
   const todayKey = today();
 
   const visible = () =>
@@ -314,6 +348,7 @@ export function renderTasks(main, ctx, scope = {}) {
   };
 
   const draw = () => {
+    projects = allProjects(ctx);
     const list = visible();
     setHtml(
       main,
@@ -495,7 +530,13 @@ export function renderTasks(main, ctx, scope = {}) {
     draw();
   });
   draw();
+  return draw;
 }
+
+/** O painel de tarefa aberto agora (só um por vez). @type {{ sync: () => void } | null} */
+let openPanel = null;
+/** Tempo real: o painel aberto passa a mostrar a tarefa como ela está agora, sem fechar e sem mexer no que você digita. */
+export const syncTaskPanel = () => openPanel?.sync();
 
 /**
  * Painel lateral (como o "peek" do Notion): edita a tarefa e salva a cada mudança.
@@ -535,8 +576,28 @@ export function taskPanel(t, ctx, opts) {
   panel.focus();
   const status = /** @type {HTMLElement} */ (panel.querySelector('[data-tp-status]'));
   const ac = new AbortController();
+  /** Campos que você mudou e ainda não foram gravados: o que chega de outra tela não escreve por cima. */
+  const pending = new Set();
+  const fields = () => /** @type {NodeListOf<HTMLInputElement>} */ (panel.querySelectorAll('[name]'));
+  /** O valor como ele é gravado. @param {HTMLInputElement | HTMLTextAreaElement} el */
+  const valueOf = (el) => (el.name === 'title' ? el.value.replace(/\s+/g, ' ').trim() : el.name === 'description' ? el.value.replace(/\r/g, '').trim() : el.value || null);
+  const me = {
+    sync() {
+      if (!ctx.tasks.includes(t)) {
+        status.textContent = 'Esta tarefa foi excluída em outra tela.';
+        return;
+      }
+      for (const el of fields()) {
+        if (el === document.activeElement || pending.has(el.name)) continue;
+        const value = String(/** @type {any} */ (t)[el.name] ?? '');
+        if (el.value !== value) el.value = value;
+      }
+    },
+  };
+  openPanel = me;
   const close = () => {
     ac.abort();
+    if (openPanel === me) openPanel = null;
     panel.classList.remove('is-open');
     setTimeout(() => panel.remove(), 180);
     opts.onChange();
@@ -546,6 +607,8 @@ export function taskPanel(t, ctx, opts) {
     try {
       await opts.save(t, changes);
       status.textContent = 'Salvo';
+      // Gravado: o campo volta a acompanhar as outras telas (se você não continuou escrevendo nele).
+      for (const el of fields()) if (el.name in changes && String(valueOf(el) ?? '') === String(changes[el.name] ?? '')) pending.delete(el.name);
     } catch (error) {
       status.textContent = '';
       toastError(error);
@@ -572,18 +635,22 @@ export function taskPanel(t, ctx, opts) {
       toastError(error);
     }
   };
-  let titleTimer = 0;
+  /** Cada texto grava 0,6 s depois da última tecla, com o próprio relógio (escrever na descrição logo depois do
+   *  título não pode jogar fora a gravação do título). @type {Record<string, number>} */
+  const timers = {};
   panel.addEventListener('change', (e) => {
     const el = /** @type {HTMLInputElement} */ (e.target);
     if (!el.name || el.name === 'title' || el.name === 'description') return;
-    save({ [el.name]: el.value || null });
+    pending.add(el.name);
+    save({ [el.name]: valueOf(el) });
   }, { signal: ac.signal });
   panel.addEventListener('input', (e) => {
     const el = /** @type {HTMLTextAreaElement} */ (e.target);
     if (el.name !== 'title' && el.name !== 'description') return;
-    clearTimeout(titleTimer);
-    titleTimer = window.setTimeout(() => {
-      const value = el.value.replace(el.name === 'title' ? /\s+/g : /\r/g, el.name === 'title' ? ' ' : '').trim();
+    pending.add(el.name);
+    clearTimeout(timers[el.name]);
+    timers[el.name] = window.setTimeout(() => {
+      const value = /** @type {string} */ (valueOf(el));
       if (el.name === 'title' && value.length < 2) return;
       save({ [el.name]: value });
     }, 600);
@@ -679,6 +746,7 @@ export function renderMeetings(main, ctx) {
     if (el.closest('[data-nt="new-meeting"]')) await ctx.create({ templateId: 'meeting' });
   }, { signal: ctx.signal });
   draw();
+  return draw;
 }
 
 // Documentos -------------------------------------------------------------------------------------------
@@ -741,6 +809,7 @@ export function renderDocs(main, ctx, templates) {
     if (!el.matches('[data-doc-search]')) return;
     clearTimeout(timer);
     timer = window.setTimeout(() => {
+      if (el.value === query) return; // só a lista se atualizou (tempo real): a busca é a mesma
       query = el.value;
       draw();
       const input = /** @type {HTMLInputElement | null} */ (main.querySelector('[data-doc-search]'));
@@ -749,4 +818,5 @@ export function renderDocs(main, ctx, templates) {
     }, 200);
   }, { signal: ctx.signal });
   draw();
+  return draw;
 }

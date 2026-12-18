@@ -219,6 +219,18 @@ function pageRow(input) {
 // digita já vai direto entre as telas (pages.room). Quando os dois caminhos chegam, a tela junta num só.
 /** @type {Map<string, { channel: any, handlers: Set<(change: any) => void> }>} */
 const cadernoSync = new Map();
+// O aviso do banco (postgres_changes) chega também para a tela que gravou. Sem este filtro, cada letra salva
+// numa tarefa voltava como "mudou" e redesenhava a própria tela. Os outros recebem pelo broadcast de sempre.
+const OWN_ECHO_MS = 5000;
+/** @type {Map<string, number>} id da tarefa → quando esta tela gravou */
+const ownTaskWrites = new Map();
+function markOwnTask(/** @type {string | null | undefined} */ id) {
+  if (!id) return;
+  const now = Date.now();
+  if (ownTaskWrites.size > 200) for (const [k, at] of ownTaskWrites) if (now - at > OWN_ECHO_MS) ownTaskWrites.delete(k);
+  ownTaskWrites.set(id, now);
+}
+const isOwnEcho = (/** @type {string | null | undefined} */ id) => Boolean(id) && Date.now() - (ownTaskWrites.get(/** @type {string} */ (id)) ?? 0) < OWN_ECHO_MS;
 async function cadernoChannel(/** @type {string} */ orgId) {
   let entry = cadernoSync.get(orgId);
   if (entry) return entry;
@@ -231,6 +243,7 @@ async function cadernoChannel(/** @type {string} */ orgId) {
   });
   channel.on('postgres_changes', { event: '*', schema: 'public', table: 'tasks', filter: `org_id=eq.${orgId}` }, (/** @type {any} */ p) => {
     const row = p.new && Object.keys(p.new).length ? p.new : p.old;
+    if (isOwnEcho(row?.id)) return; // foi esta tela que gravou: ela já está em dia
     for (const h of handlers) h({ table: 'tasks', event: p.eventType, id: row?.id ?? null });
   });
   channel.subscribe();
@@ -689,11 +702,14 @@ export const supabaseBackend = {
     return {
       list: base.list,
       async save(orgId, input, id) {
+        markOwnTask(id); // antes: o aviso do banco pode chegar antes da resposta
         const savedId = await base.save(orgId, input, id);
+        markOwnTask(savedId);
         notifyCaderno(orgId, { table: 'tasks', event: id ? 'UPDATE' : 'INSERT', id: savedId });
         return savedId;
       },
       async remove(orgId, id) {
+        markOwnTask(id);
         await base.remove(orgId, id);
         notifyCaderno(orgId, { table: 'tasks', event: 'DELETE', id });
       },

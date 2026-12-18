@@ -21,11 +21,11 @@ import { createEditor } from './editor.js';
 import { mountMeeting } from './meeting.js';
 import { newPage } from './new-page.js';
 import { AI_LEVELS, aiLevel, setAiLevel, aiStatus, clearModels, storageUsed, minutesModel } from './ai.js';
-import { renderProjects, renderTasks, renderMeetings, renderDocs, pageIconHtml } from './views.js';
+import { renderProjects, renderTasks, renderMeetings, renderDocs, pageIconHtml, redrawKeeping, syncTaskPanel } from './views.js';
 import { aiWrite, aiRun } from '../../shared/components/ai-write.js';
 import { REWRITE, rewriteMessages, draftMessages, pageMessages, scorePages, askMessages } from '../../core/ai-prompts.js';
 import { textToBlocks, normalizeBlocks } from '../../core/blocks.js';
-import { diffBlocks, applyBlockPatch, stableKey, sameValue } from '../../core/live-merge.js';
+import { diffBlocks, applyBlockPatch, stableKey, sameValue, mergeById } from '../../core/live-merge.js';
 import { PAGE_ICONS, ICON_COLORS, COLOR_LABEL, PROJECT_STATUS, DOC_TYPES, normalizeProps, pageIconName, progressOf } from '../../core/notebook.js';
 import { renderGoals, isGoal, newGoal, projectLabel } from './goals.js';
 import { renderGoal } from './goal-page.js';
@@ -42,8 +42,8 @@ import { summarizeGoals } from '../../core/goals.js';
 const EXPANDED_KEY = 'dum.caderno.expanded';
 const FAV_KEY = 'caderno.favorites';
 const LOCK_MS = 70_000;
-/** Tempo real: quando a lista/árvore foi atualizada pela última vez. Fica fora da tela porque redesenhar a lista
- *  cria a tela de novo; assim, com alguém digitando (grava a cada segundo), ela acompanha a cada ~3 s, sem piscar. */
+/** Tempo real: quando a lista/árvore foi lida pela última vez. Com alguém digitando (grava a cada segundo), as
+ *  outras telas acompanham a cada ~1,5 s, sem ler o servidor a cada letra. */
 let liveRefreshedAt = 0;
 /** Busca pelo sentido: parecença mínima (0 a 1) para a página entrar como fonte da resposta. */
 const SENSE_MIN = 0.33;
@@ -588,69 +588,107 @@ export async function render(ctx) {
     refreshNav: () => drawTree(),
   };
 
-  // Tempo real: a árvore e as listas acompanham o que a equipe cria, renomeia, move, arquiva ou salva.
-  // Numa lista aberta, redesenho a tela inteira (já fresca) no mesmo ponto da rolagem, mas nunca no meio de
-  // algo seu (digitando, com menu, janela ou arrasto): espera terminar. Numa página ou meta, atualizo só a
-  // árvore; o conteúdo é cuidado pela própria tela, ao vivo. O aviso "está editando" (beat) não mexe em lista.
-  const LIST_VIEWS = new Set(['home', 'metas', 'projetos', 'tarefas', 'reunioes', 'documentos', 'trash', 'files']);
-  const busyHere = () => {
+  // Tempo real: o que a equipe cria, renomeia, conclui, move ou apaga aparece na hora, no lugar. A árvore, a
+  // lista aberta e o painel da tarefa se atualizam sem recarregar a tela e sem fechar nada: o que você digita
+  // fica como está. Só espera quando um redesenho atrapalharia de verdade: janela aberta, menu, arrasto, botão
+  // apertado, escolhendo numa lista/data ou no meio de uma palavra (acento ´ ~ ^ ainda sendo montado).
+  // Numa página ou meta, o texto é cuidado pela própria tela (sala ao vivo).
+  /** O que redesenhar quando chega mudança: a lista aberta ou as tarefas da página. @type {{ el: HTMLElement, draw: () => void } | null} */
+  let liveView = null;
+  let picking = 0; // quando a pessoa abriu um select ou uma data (o change fecha)
+  let typedAt = 0; // última tecla num campo de texto
+  let composing = false; // acento ou caractere sendo montado
+  let pressedAt = 0; // botão do mouse/dedo apertado: trocar o elemento agora perderia o clique (no máximo 5 s)
+  root.addEventListener('pointerdown', (e) => {
+    pressedAt = Date.now();
+    if (/** @type {HTMLElement} */ (e.target).closest?.('select, input[type="date"]')) picking = Date.now();
+  }, { capture: true, signal });
+  window.addEventListener('pointerup', () => (pressedAt = 0), { capture: true, signal });
+  window.addEventListener('pointercancel', () => (pressedAt = 0), { capture: true, signal });
+  root.addEventListener('keydown', (e) => {
+    const t = /** @type {HTMLElement} */ (e.target);
+    if (t.closest?.('select, input[type="date"]')) picking = Date.now();
+    else typedAt = Date.now();
+  }, { capture: true, signal });
+  root.addEventListener('compositionstart', () => (composing = true), { capture: true, signal });
+  root.addEventListener('compositionend', () => (composing = false), { capture: true, signal });
+  root.addEventListener('change', () => (picking = 0), { capture: true, signal });
+  const busyIn = (/** @type {HTMLElement} */ el) => {
+    if (Date.now() - pressedAt < 5000 || document.querySelector('dialog[open], .popover, .is-dragging')) return true;
     const a = document.activeElement;
-    return Boolean(document.querySelector('dialog[open], .popover, .is-dragging'))
-      || Boolean(a && root.contains(a) && a.matches('input, textarea, select, [contenteditable="true"]'));
+    if (!a || !el.contains(a)) return false;
+    if (a.matches('select, input[type="date"]')) return Date.now() - picking < 10_000;
+    return a.matches('input, textarea') && (composing || Date.now() - typedAt < 1500);
   };
+  const searching = () => (/** @type {HTMLInputElement | null} */ ($('[data-search]', root))?.value.trim().length ?? 0) >= 2;
   let liveTimer = 0;
+  let paintTimer = 0;
+  let stale = 0;
+  let readSeq = 0;
+  function paint() {
+    clearTimeout(paintTimer);
+    if (signal.aborted || !liveView) return;
+    if (busyIn(liveView.el)) {
+      paintTimer = window.setTimeout(paint, 400);
+      return;
+    }
+    redrawKeeping(liveView.el, liveView.draw);
+  }
+  async function refreshLive() {
+    if (signal.aborted) return;
+    liveRefreshedAt = Date.now();
+    data.cache?.clear?.();
+    const seq = ++readSeq;
+    const writes = data.cache?.writes?.() ?? 0;
+    /** @type {[PageMeta[], Task[] | null]} */
+    let fresh;
+    try {
+      fresh = await Promise.all([data.pages.list(org.id), canDo('projects.view') ? data.tasks.list(org.id).catch(() => null) : Promise.resolve(null)]);
+    } catch {
+      return; // a próxima mudança tenta de novo
+    }
+    if (signal.aborted || seq !== readSeq) return; // uma leitura mais nova já saiu: esta chegou atrasada
+    // Esta tela gravou enquanto lia: a leitura pode ser de antes da sua mudança. Lê de novo.
+    if ((data.cache?.writes?.() ?? 0) !== writes && ++stale < 5) {
+      liveTimer = window.setTimeout(refreshLive, 400);
+      return;
+    }
+    stale = 0;
+    mergeById(pages, fresh[0]);
+    if (fresh[1]) mergeById(tasks, fresh[1]);
+    byId.clear();
+    for (const pm of pages) byId.set(pm.id, pm);
+    if (!searching()) drawTree();
+    syncTaskPanel();
+    paint();
+  }
   const stopLive = data.pages.live(org.id, (ev) => {
-    if (ev.beat) return;
+    if (ev.beat) return; // só o aviso "está editando"
     if (view === 'page' && ev.table === 'pages' && ev.id === currentId && ev.event === 'UPDATE') return; // a própria página cuida
     clearTimeout(liveTimer);
-    const refresh = async () => {
-      if (signal.aborted) return;
-      if (LIST_VIEWS.has(view) && busyHere()) {
-        liveTimer = window.setTimeout(refresh, 1500);
-        return;
-      }
-      liveRefreshedAt = Date.now();
-      data.cache?.clear?.();
-      if (LIST_VIEWS.has(view)) {
-        const y = window.scrollY;
-        window.dispatchEvent(new HashChangeEvent('hashchange'));
-        // O roteador volta ao topo: devolve a rolagem quando a lista nova estiver desenhada.
-        const end = Date.now() + 3000;
-        const back = () => {
-          if (!document.querySelector('[data-main] .skeleton, [data-tree] .skeleton') && document.documentElement.scrollHeight >= y + innerHeight - 4) window.scrollTo(0, y);
-          else if (Date.now() < end) requestAnimationFrame(back);
-        };
-        if (y > 0) requestAnimationFrame(back);
-        return;
-      }
-      try {
-        const [freshPages, freshTasks] = await Promise.all([
-          data.pages.list(org.id),
-          canDo('projects.view') ? data.tasks.list(org.id).catch(() => tasks) : Promise.resolve(tasks),
-        ]);
-        if (signal.aborted) return;
-        pages.splice(0, pages.length, ...freshPages);
-        tasks.splice(0, tasks.length, ...freshTasks);
-        byId.clear();
-        for (const pm of pages) byId.set(pm.id, pm);
-        drawTree();
-      } catch { /* a próxima mudança tenta de novo */ }
-    };
-    liveTimer = window.setTimeout(refresh, Math.max(350, liveRefreshedAt + 3000 - Date.now()));
+    liveTimer = window.setTimeout(refreshLive, Math.max(300, liveRefreshedAt + 1500 - Date.now()));
   });
   signal.addEventListener('abort', () => {
     clearTimeout(liveTimer);
+    clearTimeout(paintTimer);
     stopLive();
   });
 
-  if (view === 'home') return drawHome();
-  if (view === 'trash') return drawTrash();
+  /** Telas de lista: desenham e devolvem como redesenhar. @type {Record<string, () => (() => void)>} */
+  const lists = {
+    home: () => (drawHome(), drawHome),
+    trash: () => (drawTrash(), drawTrash),
+    metas: () => renderGoals(main, viewCtx),
+    projetos: () => renderProjects(main, viewCtx),
+    tarefas: () => renderTasks(main, viewCtx),
+    reunioes: () => renderMeetings(main, viewCtx),
+    documentos: () => renderDocs(main, viewCtx, TEMPLATES),
+  };
   if (view === 'files') return drawFiles();
-  if (view === 'metas') return renderGoals(main, viewCtx);
-  if (view === 'projetos') return renderProjects(main, viewCtx);
-  if (view === 'tarefas') return renderTasks(main, viewCtx);
-  if (view === 'reunioes') return renderMeetings(main, viewCtx);
-  if (view === 'documentos') return renderDocs(main, viewCtx, TEMPLATES);
+  if (lists[view]) {
+    liveView = { el: main, draw: lists[view]() };
+    return;
+  }
   return renderPage();
 
   // Página ------------------------------------------------------------------------------------
@@ -787,10 +825,12 @@ export async function render(ctx) {
     }, { signal });
 
     // Projeto interno: as tarefas dele (tabela) e o que fica dentro (reuniões e documentos)
+    const tasksSlot = /** @type {HTMLElement} */ ($('[data-project-tasks]', main));
+    /** @type {(() => void) | null} */
+    let drawScoped = null;
     if (p.kind === 'project') {
-      const slot = /** @type {HTMLElement} */ ($('[data-project-tasks]', main));
-      setHtml(slot, html`<section class="pg-section"><header class="pg-section__head"><h2 class="pg-section__title">${icon('listChecks')}Tarefas do projeto</h2></header><div data-scoped></div></section>`);
-      renderTasks(/** @type {HTMLElement} */ ($('[data-scoped]', slot)), { org, user, manage, canTasks: manage && canDo('projects.manage'), pages, byId, tasks, members, products, signal, create: (o) => create(o), refreshNav: () => drawTree() }, { projectPageId: p.id });
+      setHtml(tasksSlot, html`<section class="pg-section"><header class="pg-section__head"><h2 class="pg-section__title">${icon('listChecks')}Tarefas do projeto</h2></header><div data-scoped></div></section>`);
+      drawScoped = renderTasks(/** @type {HTMLElement} */ ($('[data-scoped]', tasksSlot)), { org, user, manage, canTasks: manage && canDo('projects.manage'), pages, byId, tasks, members, products, signal, create: (o) => create(o), refreshNav: () => drawTree() }, { projectPageId: p.id });
     }
 
     const drawBelow = () => {
@@ -814,6 +854,21 @@ export async function render(ctx) {
       );
     };
     drawBelow();
+    // Tempo real: as tarefas do projeto, o progresso e as tarefas desta página acompanham a equipe, sem tocar
+    // no texto da página (que tem a sala ao vivo dela) nem no campo de Detalhes que você estiver usando.
+    liveView = {
+      el: tasksSlot,
+      draw: () => {
+        if (canDo('projects.view')) {
+          // Tarefas desta página: as que entraram ou saíram em outra tela também
+          taskMap.clear();
+          for (const t of tasks) if (t.pageId === p.id) taskMap.set(t.id, t);
+        }
+        drawScoped?.();
+        if (p.kind === 'project' && !propsEl.contains(document.activeElement)) drawProps();
+        drawBelow();
+      },
+    };
 
     // Salvar ----------------------------------------------------------------------------------
     const setStatus = (/** @type {string} */ text, tone = '') => {

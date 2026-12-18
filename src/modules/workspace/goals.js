@@ -41,21 +41,22 @@ export const fromProjectValue = (value) => ({ productId: value.startsWith('c:') 
 export const memberOptions = (/** @type {ViewCtx} */ ctx, /** @type {string | null | undefined} */ value, empty = 'Sem responsável') =>
   html`<option value="">${empty}</option>${ctx.members.map((m) => html`<option value="${m.userId}" ${value === m.userId ? html`selected` : ''}>${m.name}</option>`)}`;
 
-/** @param {HTMLElement} main @param {ViewCtx} ctx */
+/** @param {HTMLElement} main @param {ViewCtx} ctx @returns {() => void} redesenha com os dados de agora (tempo real) */
 export function renderGoals(main, ctx) {
-  const all = summarizeGoals(ctx.pages, tasksOf(ctx), today());
+  let all = summarizeGoals(ctx.pages, tasksOf(ctx), today());
   const nameOf = (/** @type {string | null} */ id) => ctx.members.find((m) => m.userId === id)?.name ?? '';
   let filter = '';
-  setHtml(
+  const frame = () => setHtml(
     main,
     html`<header class="page-head">
         <div><p class="eyebrow">${icon('book')}Caderno</p><h1 class="page-title nt-title">${icon('target')}<span>Metas</span></h1>
           <p class="page-sub">Cada meta é um caminho até a chegada: atividades, decisões e dúvidas, com quem resolve cada uma.</p></div>
         ${ctx.manage ? html`<div class="page-actions"><button type="button" class="btn btn--primary" data-g="new-goal">${icon('plus')}<span>Nova meta</span></button></div>` : ''}
       </header>
-      ${all.length ? html`<div class="nt-bar"><select class="input input--sm" data-g="filter" aria-label="Filtrar por projeto"><option value="">Todos os projetos</option><option value="none">Sem projeto</option>${projectGroups(ctx, '')}</select><span class="nt-count muted" data-g-count></span></div>` : ''}
+      ${all.length ? html`<div class="nt-bar"><select class="input input--sm" data-g="filter" aria-label="Filtrar por projeto"><option value="">Todos os projetos</option><option value="none" ${filter === 'none' ? html`selected` : ''}>Sem projeto</option>${projectGroups(ctx, filter)}</select><span class="nt-count muted" data-g-count></span></div>` : ''}
       <div data-g-list></div>`,
   );
+  frame();
   const draw = () => {
     const list = all.filter(({ page }) => !filter || (filter === 'none' ? !projectValue(ctx, page) : projectValue(ctx, page) === filter));
     const count = main.querySelector('[data-g-count]');
@@ -80,6 +81,11 @@ export function renderGoals(main, ctx) {
   main.addEventListener('click', (e) => {
     if ((/** @type {HTMLElement} */ (e.target)).closest('[data-g="new-goal"]')) newGoal(ctx);
   }, { signal: ctx.signal });
+  return () => {
+    all = summarizeGoals(ctx.pages, tasksOf(ctx), today());
+    frame();
+    draw();
+  };
 }
 
 /** Nova meta: nome, chegada, projeto (opcional) e responsável. @param {ViewCtx} ctx @param {{ project?: string }} [preset] */

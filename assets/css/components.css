@@ -1044,10 +1044,7 @@ body:has(.assistant) .toasts { right: calc(min(420px, 100vw - 32px) + 32px); }
 .checklist__check input { width: 18px; height: 18px; flex: none; accent-color: var(--ok); }
 .checklist__item.is-done .checklist__check span { color: var(--text-3); text-decoration: line-through; text-decoration-color: var(--line-strong); }
 .checklist__meta { font-size: var(--fs-xs); color: var(--text-3); }
-.panel--details { padding-bottom: var(--s-5); }
-.panel__summary { list-style: none; cursor: pointer; }
-.panel__summary::-webkit-details-marker { display: none; }
-.panel--details:not([open]) .panel__head { margin-bottom: 0; }
+.checklist__note { flex-basis: 100%; display: -webkit-box; margin: -4px 0 0; padding-left: calc(25px + var(--s-3)); /* alinha com o título: caixa 18px + margens dela (7px) + espaço */ overflow: hidden; font-size: var(--fs-sm); color: var(--text-2); white-space: pre-line; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 
 /* Listas pequenas dentro dos painéis */
 .row-list, .mon-list { display: grid; margin: 0; padding: 0; list-style: none; }

@@ -48,7 +48,7 @@ export function openAsk(meeting) {
     turns.push(turn);
     draw();
     try {
-      turn.a = await aiRun(meetingAskMessages(meeting, q, history), { maxTokens: 800, onStatus: (text) => { turn.a = text; draw(); } });
+      turn.a = await aiRun(meetingAskMessages(meeting, q, history), { maxTokens: 1200, onStatus: (text) => { turn.a = text; draw(); } });
       turn.state = 'ok';
     } catch (error) {
       turn.a = errorMessage(error);

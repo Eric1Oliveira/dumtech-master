@@ -129,7 +129,7 @@ export function chunkTranscript(segments, maxChars = 6000) {
  * O que mandar para a IA responder uma pergunta: a transcrição inteira se couber; senão, os pedaços que mais
  * falam do assunto, na ordem da reunião. @param {Segment[]} segments @param {string} question @param {number} [maxChars]
  */
-export function relevantTranscript(segments, question, maxChars = 40000) {
+export function relevantTranscript(segments, question, maxChars = 16000) {
   const size = 4000;
   const chunks = chunkTranscript(segments, size);
   if (chunks.length * size <= maxChars) return chunks.join('\n');

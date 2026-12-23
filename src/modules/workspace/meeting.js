@@ -260,7 +260,7 @@ export function mountMeeting(slot, opts) {
       });
       if (saved) audios.push(saved);
       if (!meeting.participants.some((p) => fold(p) === fold(opts.me.name))) meeting.participants.push(opts.me.name);
-      status = call ? 'Gravando você e o som da chamada (todos os participantes). A transcrição sai a cada 30 s.' : 'Gravando o microfone. A transcrição sai a cada 30 s.';
+      status = call ? 'Gravando você e o som da chamada (todos os participantes). A transcrição sai a cada minuto.' : 'Gravando o microfone. A transcrição sai a cada minuto.';
       draw();
       timer = setInterval(() => {
         const el = slot.querySelector('[data-mt-time]');
@@ -425,7 +425,7 @@ export function mountMeeting(slot, opts) {
       if (aiLevel() !== 'off') {
         try {
           await minutesModel.load();
-          const chunks = chunkTranscript(namedTranscript(), 40000);
+          const chunks = chunkTranscript(namedTranscript(), 12000); // o plano grátis aceita 8 mil tokens por minuto, contando a resposta
           const team = [...new Set(opts.members.map((m) => m.name))];
           const wait = (/** @type {string} */ text) => setStatus(text);
           /** @type {Minutes[]} */
@@ -435,14 +435,15 @@ export function mountMeeting(slot, opts) {
             const text = await minutesModel.chat([
               { role: 'system', content: MINUTES_SYSTEM },
               { role: 'user', content: minutesPrompt(chunks[i], { title: opts.title(), date: formatDate(meeting.date), team, participants: meeting.participants, part: i + 1, parts: chunks.length }) },
-            ], MINUTES_SCHEMA, 4000, null, wait);
+            ], MINUTES_SCHEMA, 2800, null, wait);
             parts.push(parseLlmMinutes(text, ctx));
           }
           minutes = mergeMinutes(parts);
           if (parts.length > 1) {
             setStatus('Juntando as partes numa ata só…', 0.95);
-            const joined = parseLlmMinutes(await minutesModel.chat([{ role: 'system', content: MINUTES_SYSTEM }, { role: 'user', content: finalizePrompt(minutes) }], MINUTES_SCHEMA, 4000, null, wait), ctx);
-            if (joined.summary.length) minutes = joined;
+            // Se a junção falhar, ficam as partes já prontas (sem repetição).
+            const joined = await (async () => parseLlmMinutes(await minutesModel.chat([{ role: 'system', content: MINUTES_SYSTEM }, { role: 'user', content: finalizePrompt(minutes) }], MINUTES_SCHEMA, 2800, null, wait), ctx))().catch(() => null);
+            if (joined?.summary.length) minutes = joined;
           }
           if (!minutes.tasks.length) minutes.tasks = extractMinutes(meeting.transcript, ctx).tasks;
           engine = 'ai';

@@ -1,8 +1,8 @@
 // Gravação da reunião no navegador. Microfone ("você") e, se pedido, o som da chamada ("outros"):
-// pela entrada de som do computador (Mixagem estéreo/VB-Cable) ou pela aba do Meet/Zoom, cada um em PCM 16 kHz para o Whisper, em pedaços de ~30 s enquanto grava.
+// pela entrada de som do computador (Mixagem estéreo/VB-Cable) ou pela aba do Meet/Zoom, cada um em PCM 16 kHz para o Whisper, em pedaços de ~60 s enquanto grava.
 // Em paralelo, um arquivo .webm entregue aos poucos (onData), para guardar no navegador.
 
-const CHUNK_S = 30;
+const CHUNK_S = 60; // o plano grátis conta pedidos por dia: pedaço maior rende mais reunião
 export const RATE = 16000;
 
 /** Pedaço silencioso? (evita o Whisper inventar frases) @param {Float32Array} audio */
@@ -170,7 +170,7 @@ export async function startRecording({ call, onChunk, onLevel, onCallEnded, onDa
 }
 
 /**
- * Arquivo de áudio enviado (mp3, m4a, wav, ogg, webm) → pedaços de 30 s em 16 kHz mono.
+ * Arquivo de áudio enviado (mp3, m4a, wav, ogg, webm) → pedaços de 60 s em 16 kHz mono.
  * @param {File} file
  * @returns {Promise<{ chunks: { audio: Float32Array, offset: number }[], durationS: number }>}
  */

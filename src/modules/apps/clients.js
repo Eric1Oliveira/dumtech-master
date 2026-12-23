@@ -110,6 +110,7 @@ export async function drawClient(v, id) {
         <div class="hub-person__actions">
           ${whatsButton(wa)}
           ${v.manage ? html`<button type="button" class="btn btn--secondary btn--sm" data-action="edit">${icon('edit')}<span>Editar</span></button>` : ''}
+          ${v.manage && !lic ? html`<a class="btn btn--primary btn--sm" href="#/apps/hub/vendas?nova=1&cliente=${id}">${icon('plus')}<span>Criar licença</span></a>` : ''}
           ${c.email ? html`<a class="btn btn--secondary btn--sm" href="mailto:${c.email}">${icon('mail')}<span>E-mail</span></a>` : ''}
           ${v.manage && lic ? html`<button type="button" class="btn btn--secondary btn--sm" data-action="key">${icon('copy')}<span>Copiar chave</span></button>
             <button type="button" class="btn btn--secondary btn--sm" data-action="hub-act" data-op="license.sendKey" data-args="${JSON.stringify({ licenca: lic })}" data-done="Chave reenviada para ${c.email || 'o cliente'}." data-confirm="Reenviar a chave por e-mail para ${c.email || 'o cliente'}?">${icon('send')}<span>Reenviar chave</span></button>` : ''}
@@ -310,6 +311,21 @@ export async function drawClient(v, id) {
       body: html`<label class="field"><span class="field__label">Retornar em</span><input class="input" type="date" name="data" value="${l.proximoContato ?? ''}"></label>`,
       onSubmit: (f) => v.act('client.followup', { cliente: id, data: String(f.get('data') ?? '') || null }, 'Retorno combinado.'),
     }),
+    'sub-activate': () => {
+      const plans = activePlans(v.model);
+      if (!plans.length) return toast('Nenhum plano ligado no Hub. Ligue um em Preços.', 'info');
+      openDialog({
+        title: `Ativar a assinatura de ${c.nome}`,
+        description: 'O teste vira assinatura mensal hoje, com os módulos do plano. O Hub pode avisar o cliente por e-mail.',
+        body: html`<label class="field"><span class="field__label">Plano</span><select class="input" name="plano">${planOptions(plans, m?.plano_id ?? '')}</select></label>
+          <label class="field"><span class="field__label">Valor por mês (R$)</span><input class="input mono" name="valor" inputmode="decimal" autocomplete="off"><span class="field__hint">Vazio = o preço do plano hoje.</span></label>`,
+        submitLabel: 'Ativar assinatura',
+        onSubmit: (f) => {
+          const valor = String(f.get('valor') ?? '').trim();
+          return v.act('sub.activate', { licenca: lic, plano: f.get('plano'), ...(valor ? { valor: Number(valor.replace(/\./g, '').replace(',', '.')) } : {}) }, `Assinatura de ${c.nome} ativada.`);
+        },
+      });
+    },
     'sub-cancel': () => openDialog({
       title: `Encerrar a assinatura de ${c.nome}`,
       description: 'Até a data o Hub funciona; depois fica só para consulta, sem perder dados. Cobrança no cartão para na hora.',
@@ -334,7 +350,12 @@ function subscriptionPanel(/** @type {import('./index.js').HubView} */ v, /** @t
   const btn = (/** @type {string} */ op, /** @type {string} */ label, /** @type {string} */ done, primary = false, confirm = '', extra = {}) =>
     html`<button type="button" class="btn ${primary ? 'btn--primary' : 'btn--secondary'} btn--sm" data-action="hub-act" data-op="${op}" data-args="${JSON.stringify({ licenca: lic, ...extra })}" data-done="${done}" ${confirm ? html`data-confirm="${confirm}"` : ''}>${label}</button>`;
   let actions = [];
-  if (m.tipo === 'teste') actions = [btn('sub.extend', '+7 dias de teste', 'O teste ganhou mais 7 dias.', false, '', { dias: 7 })];
+  if (m.tipo === 'teste') {
+    actions = [
+      html`<button type="button" class="btn btn--primary btn--sm" data-action="sub-activate">Ativar assinatura</button>`,
+      btn('sub.extend', '+7 dias de teste', 'O teste ganhou mais 7 dias.', false, '', { dias: 7 }),
+    ];
+  }
   else if (m.cobranca_motivo === 'cancelou') actions = [btn('sub.reopen', 'Reabrir assinatura', 'Assinatura reaberta.', true, `Reabrir a assinatura de ${m.nome}? Volta a valer, sem prazo.`)];
   else {
     actions = [

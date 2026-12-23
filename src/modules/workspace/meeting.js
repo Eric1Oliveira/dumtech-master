@@ -1,24 +1,30 @@
 // Painel da reunião (página do tipo "meeting"): gravar (microfone e, se quiser, a aba do Meet/Zoom),
 // enviar áudio ou colar a transcrição; o Whisper (na nuvem, Groq grátis) transcreve enquanto grava. "Montar ata"
 // usa a IA (ou regras) e abre a revisão: só depois de confirmar as tarefas viram tarefas de verdade.
+// O áudio fica guardado neste navegador (audio-store.js): gravação interrompida ou transcrição que falhou se retoma.
 
 import { html, setHtml } from '../../shared/utils/dom.js';
 import { formatDate } from '../../shared/utils/format.js';
 import { today } from '../../core/validate.js';
 import {
   parseTranscriptText, cleanSegments, transcriptText, formatClock, extractMinutes, mergeMinutes, chunkTranscript,
-  minutesPrompt, finalizePrompt, parseLlmMinutes, minutesToBlocks, matchMember, MINUTES_SCHEMA, MINUTES_SYSTEM, fold,
+  topicsToText, textToTopics, minutesPrompt, finalizePrompt, parseLlmMinutes, minutesToBlocks, matchMember, MINUTES_SCHEMA, MINUTES_SYSTEM, fold,
 } from '../../core/minutes.js';
 import { openDialog, confirmDialog } from '../../shared/components/dialog.js';
 import { toast, toastError, errorMessage } from '../../shared/components/feedback.js';
 import { icon } from '../../shared/components/icons.js';
 import { aiLevel, aiOn, transcriber, minutesModel } from './ai.js';
-import { startRecording, decodeAudioFile, findCallDevice, isOpera } from './recorder.js';
+import { startRecording, decodeAudioFile, findCallDevice, isOpera, RATE } from './recorder.js';
+import { audioStore } from './audio-store.js';
+import { openShare } from './minutes-share.js';
+import { openAsk } from './meeting-ask.js';
 
 /** @typedef {import('../../services/data.js').Meeting} Meeting */
 /** @typedef {import('../../core/minutes.js').Segment} Segment */
 /** @typedef {import('../../core/minutes.js').Minutes} Minutes */
 /** @typedef {{ userId: string, name: string, email?: string }} Member */
+/** @typedef {import('./audio-store.js').SavedAudio} SavedAudio */
+/** @typedef {{ audio: Float32Array, offset: number, who: string | null, saved?: SavedAudio | null, from?: number }} Job   from = segundos dentro do áudio guardado */
 
 /**
  * @param {HTMLElement} slot
@@ -34,6 +40,10 @@ import { startRecording, decodeAudioFile, findCallDevice, isOpera } from './reco
  *   meeting: Meeting,
  *   save: (meeting: Meeting) => void,
  *   hasContent: () => boolean,
+ *   blocks: () => import('../../core/blocks.js').Block[],
+ *   taskNote: (block: import('../../core/blocks.js').Block) => string,
+ *   contacts: { id: string, name: string, phone: string }[],
+ *   customerId: string | null,
  *   applyMinutes: (blocks: import('../../core/blocks.js').Block[], mode: 'append' | 'replace') => void,
  *   createTask: (input: { title: string, assigneeId: string | null, dueDate: string | null, productId: string | null }) => Promise<string>,
  * }} opts
@@ -48,8 +58,13 @@ export function mountMeeting(slot, opts) {
   };
   /** @type {Awaited<ReturnType<typeof startRecording>> | null} */
   let rec = null;
-  /** @type {{ audio: Float32Array, offset: number, who: string | null }[]} */
+  /** @type {Job[]} */
   const queue = [];
+  /** Áudios desta reunião guardados neste navegador. @type {SavedAudio[]} */
+  let audios = [];
+  /** O que está sendo gravado agora. @type {SavedAudio | null} */
+  let current = null;
+  let gone = false;
   let queued = 0;
   let transcribed = 0;
   let busy = false;
@@ -66,6 +81,22 @@ export function mountMeeting(slot, opts) {
 
   const speaker = (/** @type {string | null} */ who) => (who === 'me' ? opts.me.name || 'Você' : who === 'others' ? 'Outros' : who ?? '');
   const persist = () => opts.save({ ...meeting, transcript: meeting.transcript.slice(0, 20000) });
+
+  /** Quem falou com nome ("me" vira o seu nome): a IA atribui as falas certo. */
+  const namedTranscript = () => meeting.transcript.map((s) => ({ ...s, who: s.who ? speaker(s.who) : null }));
+
+  function audioList() {
+    const free = !rec && !busy && !queue.length;
+    const list = audios.filter((a) => a !== current);
+    return list.length
+      ? html`<div class="mt-audios"><p class="mt-note">${icon('lock')} Áudio guardado só neste computador</p>
+          <ul>${list.map((a) => html`<li><span>${new Date(a.at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+              <small>${a.durationS ? formatClock(a.durationS) : 'gravação interrompida'}${a.done ? '' : ` · falta transcrever a partir de ${formatClock(a.until)}`}</small></span>
+            ${!a.done && opts.manage && free ? html`<button type="button" class="btn btn--primary btn--sm" data-mt="recover" data-id="${a.id}">${icon('refresh')}<span>Retomar transcrição</span></button>` : ''}
+            <button type="button" class="btn btn--ghost btn--sm" data-mt="audio-get" data-id="${a.id}">${icon('download')}<span>Baixar</span></button>
+            ${free ? html`<button type="button" class="icon-btn icon-btn--sm" data-mt="audio-del" data-id="${a.id}" aria-label="Apagar este áudio" title="Apagar">${icon('trash')}</button>` : ''}</li>`)}</ul></div>`
+      : '';
+  }
 
   function draw() {
     const lines = meeting.transcript;
@@ -100,20 +131,26 @@ export function mountMeeting(slot, opts) {
               <button type="button" class="btn btn--primary mt-build" data-mt="build" ${!lines.length || building || recording ? html`disabled` : ''}>✨ <span>${building ? 'Montando a ata…' : 'Montar ata'}</span></button>
             </div>`
           : ''}
+        <div class="mt-actions">
+          <button type="button" class="btn btn--ghost btn--sm" data-mt="ask" ${lines.length ? '' : html`disabled`}>${icon('help')}<span>Perguntar sobre a reunião</span></button>
+          <button type="button" class="btn btn--ghost btn--sm" data-mt="share">${icon('send')}<span>Enviar ata</span></button>
+        </div>
         ${status || busy || queue.length
           ? html`<div class="mt-status" role="status">
               <span>${status || (busy ? `Transcrevendo… ${transcribed} de ${queued} pedaço(s)` : '')}</span>
+              ${queue.length && !busy ? html`<button type="button" class="btn btn--secondary btn--sm mt-again" data-mt="again">${icon('refresh')}<span>Continuar transcrição</span></button>` : ''}
               ${pct !== null ? html`<span class="progress"><span class="mt-progress" data-pct="${Math.round(pct * 100)}"></span></span>` : ''}
             </div>`
           : ''}
         ${audioUrl ? html`<p class="mt-note">${icon('lock')} O áudio ficou só neste computador. <a class="link-action" href="${audioUrl}" download="reuniao-${meeting.date}.webm">Baixar o áudio</a></p>` : ''}
+        ${audioList()}
         <details class="mt-transcript" ${lines.length && lines.length < 40 ? html`open` : ''}>
           <summary><span>Transcrição</span><small>${lines.length ? `${lines.length} fala(s)` : 'vazia'}</small></summary>
           ${lines.length
             ? html`${!showAll && lines.length > visible.length ? html`<button type="button" class="link-action mt-more" data-mt="all">Mostrar as ${lines.length} falas</button>` : ''}
               <ol class="mt-lines">${visible.map((s) => html`<li>${s.s !== null && s.s !== undefined ? html`<time>${formatClock(s.s)}</time>` : ""}${s.who ? html`<strong>${speaker(s.who)}</strong>` : ''}<span>${s.text}</span></li>`)}</ol>
               ${opts.manage ? html`<div class="mt-lines__tools"><button type="button" class="btn btn--ghost btn--sm" data-mt="edit">${icon('edit')}<span>Corrigir transcrição</span></button></div>` : ''}`
-            : html`<p class="mt-empty">${opts.manage ? 'Grave a reunião, envie um áudio ou cole a transcrição do Meet, Zoom ou Teams. Tudo é transcrito aqui no seu computador.' : 'Sem transcrição.'}</p>`}
+            : html`<p class="mt-empty">${opts.manage ? 'Grave a reunião, envie um áudio ou cole a transcrição do Meet, Zoom ou Teams. A transcrição é feita na nuvem, sem instalar nada.' : 'Sem transcrição.'}</p>`}
         </details>
       </section>`,
     );
@@ -133,9 +170,19 @@ export function mountMeeting(slot, opts) {
     return aiOn();
   }
 
+  /** Anota até onde o áudio guardado já foi transcrito. @param {Job} job */
+  async function markProgress(job) {
+    const a = job.saved;
+    if (!a) return;
+    const rest = queue.filter((j) => j.saved === a).map((j) => j.from ?? 0);
+    a.until = rest.length ? Math.min(...rest) : (job.from ?? 0) + job.audio.length / RATE;
+    if (!rest.length && a.durationS) a.done = true;
+    await audioStore.update(a).catch(() => {});
+  }
+
   /** Fila de transcrição (um pedaço por vez, enquanto grava). */
   async function pump() {
-    if (busy) return;
+    if (busy || !queue.length) return;
     busy = true;
     draw();
     try {
@@ -145,26 +192,28 @@ export function mountMeeting(slot, opts) {
       status = '';
       pct = null;
       while (queue.length) {
-        const job = /** @type {typeof queue[number]} */ (queue.shift());
+        const job = queue[0]; // só sai da fila depois de transcrito: se falhar, continua dali
         draw();
         const segs = await transcriber.run(job.audio, job.offset, job.who, (text) => setStatus(text));
+        queue.shift();
         if (status.startsWith('Limite')) status = '';
         transcribed += 1;
         meeting.transcript = cleanSegments([...meeting.transcript, ...segs].sort((a, b) => (a.s ?? 0) - (b.s ?? 0)));
         persist();
+        await markProgress(job);
       }
       if (!rec) setStatus(meeting.transcript.length ? 'Transcrição pronta. Confira e clique em Montar ata.' : 'Não encontrei fala no áudio.');
     } catch (error) {
-      queue.length = 0;
-      setStatus(`Transcrição parou: ${errorMessage(error)}`);
+      setStatus(`Transcrição parou: ${errorMessage(error)} Nada foi perdido.`);
     } finally {
       busy = false;
       draw();
     }
   }
 
-  /** @param {{ audio: Float32Array, offset: number, who: string | null }} job */
+  /** @param {Job} job */
   const enqueue = (job) => {
+    if (gone && job.saved) return; // saiu da página: retoma pelo áudio guardado
     queue.push(job);
     queued += 1;
     pump();
@@ -190,9 +239,16 @@ export function mountMeeting(slot, opts) {
     try {
       // Quem já estava antes desta gravação: a próxima continua no tempo certo.
       const base = meeting.durationS;
+      // Sem espaço ou com o armazenamento bloqueado, grava do mesmo jeito (só sem poder retomar).
+      const saved = await audioStore.start(opts.pageId, base).catch(() => null);
+      current = saved;
+      let part = 0;
       rec = await startRecording({
         call,
-        onChunk: (c) => enqueue({ ...c, offset: c.offset + base }),
+        onChunk: (c) => enqueue({ ...c, offset: c.offset + base, saved, from: c.offset }),
+        onData: (blob) => {
+          if (saved) audioStore.addPart(saved.id, part++, blob).catch(() => toast('Não consegui guardar o áudio neste computador. A transcrição continua.', 'info'));
+        },
         onLevel: (v) => {
           level = v;
           const el = /** @type {HTMLElement | null} */ (slot.querySelector('[data-mt-level]'));
@@ -202,6 +258,7 @@ export function mountMeeting(slot, opts) {
           if (rec) setStatus('O som da chamada parou de ser compartilhado. Continuo gravando só o seu microfone.');
         },
       });
+      if (saved) audios.push(saved);
       if (!meeting.participants.some((p) => fold(p) === fold(opts.me.name))) meeting.participants.push(opts.me.name);
       status = call ? 'Gravando você e o som da chamada (todos os participantes). A transcrição sai a cada 30 s.' : 'Gravando o microfone. A transcrição sai a cada 30 s.';
       draw();
@@ -211,6 +268,8 @@ export function mountMeeting(slot, opts) {
       }, 1000);
     } catch (error) {
       rec = null;
+      if (current) audioStore.remove(current.id).catch(() => {});
+      current = null;
       if (call === 'tab' && /** @type {Error} */ (error).message?.includes('cancelada')) {
         const fallback = await confirmDialog({
           title: 'Aba não compartilhada',
@@ -226,20 +285,89 @@ export function mountMeeting(slot, opts) {
 
   async function stop() {
     if (!rec) return;
-    const current = rec;
+    const recording = rec;
     if (timer) clearInterval(timer);
     status = 'Finalizando a gravação…';
     draw();
-    const { blob, durationS } = await current.stop();
+    const { blob, durationS } = await recording.stop();
     rec = null;
     meeting.durationS += durationS;
-    if (blob) {
+    const saved = current;
+    current = null;
+    if (saved) {
+      saved.durationS = Math.max(1, durationS);
+      if (!busy && !queue.length) saved.done = true;
+      await audioStore.update(saved).catch(() => {});
+    } else if (blob) {
       if (audioUrl) URL.revokeObjectURL(audioUrl);
       audioUrl = URL.createObjectURL(blob);
     }
     persist();
     status = queue.length || busy ? '' : 'Gravação encerrada.';
     draw();
+  }
+
+  /** Transcreve o que faltou de um áudio guardado (a aba fechou ou a transcrição falhou). @param {SavedAudio} a */
+  async function recover(a) {
+    if (!(await canTranscribe())) return;
+    try {
+      setStatus('Lendo o áudio guardado…');
+      const blob = await audioStore.blob(a.id);
+      if (!blob) throw new Error('Este áudio não tem nada gravado. Pode apagar.');
+      const { chunks, durationS } = await decodeAudioFile(new File([blob], 'reuniao.webm', { type: blob.type }));
+      a.durationS = Math.max(1, durationS);
+      meeting.durationS = Math.max(meeting.durationS, a.base + a.durationS);
+      // As falas depois do ponto de parada vão ser refeitas: tira para não repetir.
+      const start = a.base + a.until;
+      const end = a.base + a.durationS;
+      meeting.transcript = meeting.transcript.filter((s) => s.s === null || s.s < start || s.s >= end);
+      persist();
+      const jobs = chunks.filter((c) => c.offset + c.audio.length / RATE > a.until).map((c) => {
+        const skip = Math.max(0, a.until - c.offset);
+        return { audio: c.audio.slice(Math.round(skip * RATE)), offset: a.base + c.offset + skip, from: c.offset + skip, who: null, saved: a };
+      });
+      if (!jobs.length) a.done = true;
+      await audioStore.update(a).catch(() => {});
+      if (!jobs.length) return setStatus('Não há mais fala para transcrever neste áudio.');
+      status = '';
+      queue.push(...jobs);
+      queued += jobs.length;
+      pump();
+    } catch (error) {
+      setStatus(errorMessage(error));
+    }
+  }
+
+  /** @param {SavedAudio} a */
+  async function downloadAudio(a) {
+    try {
+      const blob = await audioStore.blob(a.id);
+      if (!blob) throw new Error('Este áudio não tem nada gravado.');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `reuniao-${meeting.date}.webm`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    } catch (error) {
+      toastError(error);
+    }
+  }
+
+  /** @param {SavedAudio} a */
+  async function removeAudio(a) {
+    if (!(await confirmDialog({ title: 'Apagar o áudio?', message: 'Ele só existe neste computador e não dá para recuperar. A transcrição e a ata continuam.', confirmLabel: 'Apagar', danger: true }))) return;
+    try {
+      await audioStore.remove(a.id);
+      audios = audios.filter((x) => x !== a);
+      draw();
+    } catch (error) {
+      toastError(error);
+    }
+  }
+
+  function share() {
+    if (!opts.hasContent()) return toast('A página ainda está vazia. Monte a ata primeiro.', 'info');
+    openShare({ title: opts.title(), date: meeting.date, blocks: opts.blocks(), taskNote: opts.taskNote, contacts: opts.contacts, customerId: opts.customerId });
   }
 
   /** @param {File} file */
@@ -297,9 +425,7 @@ export function mountMeeting(slot, opts) {
       if (aiLevel() !== 'off') {
         try {
           await minutesModel.load();
-          // Quem falou com nome ("me" vira o seu nome): a IA atribui as tarefas certo.
-          const named = meeting.transcript.map((s) => ({ ...s, who: s.who ? speaker(s.who) : null }));
-          const chunks = chunkTranscript(named, 40000);
+          const chunks = chunkTranscript(namedTranscript(), 40000);
           const team = [...new Set(opts.members.map((m) => m.name))];
           const wait = (/** @type {string} */ text) => setStatus(text);
           /** @type {Minutes[]} */
@@ -309,13 +435,13 @@ export function mountMeeting(slot, opts) {
             const text = await minutesModel.chat([
               { role: 'system', content: MINUTES_SYSTEM },
               { role: 'user', content: minutesPrompt(chunks[i], { title: opts.title(), date: formatDate(meeting.date), team, participants: meeting.participants, part: i + 1, parts: chunks.length }) },
-            ], MINUTES_SCHEMA, 2500, null, wait);
+            ], MINUTES_SCHEMA, 4000, null, wait);
             parts.push(parseLlmMinutes(text, ctx));
           }
           minutes = mergeMinutes(parts);
           if (parts.length > 1) {
             setStatus('Juntando as partes numa ata só…', 0.95);
-            const joined = parseLlmMinutes(await minutesModel.chat([{ role: 'system', content: MINUTES_SYSTEM }, { role: 'user', content: finalizePrompt(minutes) }], MINUTES_SCHEMA, 2500, null, wait), ctx);
+            const joined = parseLlmMinutes(await minutesModel.chat([{ role: 'system', content: MINUTES_SYSTEM }, { role: 'user', content: finalizePrompt(minutes) }], MINUTES_SCHEMA, 4000, null, wait), ctx);
             if (joined.summary.length) minutes = joined;
           }
           if (!minutes.tasks.length) minutes.tasks = extractMinutes(meeting.transcript, ctx).tasks;
@@ -343,6 +469,8 @@ export function mountMeeting(slot, opts) {
   /** Revisão: resumo, decisões e "quem faz o quê" editáveis antes de entrar na página. @param {Minutes} minutes @param {'ai' | 'rules'} engine */
   async function review(minutes, engine) {
     let rows = minutes.tasks.map((t) => ({ ...t, member: matchMember(t.who, opts.members) }));
+    /** Tarefas já criadas: se uma falhar no meio, tentar de novo não repete as outras. @type {Map<string, string>} */
+    const created = new Map();
     const memberOptions = (/** @type {any} */ row) => html`<option value="">Sem responsável</option>
       ${opts.members.map((m) => html`<option value="${m.userId}" ${row.member?.userId === m.userId ? html`selected` : ''}>${m.name}</option>`)}
       ${row.who && !row.member ? html`<option value="ext:${row.who}" selected>${row.who} (fora da equipe)</option>` : ''}`;
@@ -350,13 +478,15 @@ export function mountMeeting(slot, opts) {
         <input class="input" name="t-title-${i}" value="${row.title}" maxlength="200" aria-label="O que fazer" required>
         <select class="input" name="t-who-${i}" aria-label="Responsável">${memberOptions(row)}</select>
         <input class="input" type="date" name="t-due-${i}" value="${row.due ?? ''}" aria-label="Prazo">
+        ${opts.canTasks ? html`<label class="check"><input type="checkbox" name="t-make-${i}" ${row.who && !row.member ? '' : html`checked`}><span>Criar tarefa</span></label>` : ''}
         <button type="button" class="icon-btn icon-btn--sm" data-mr="del" data-i="${i}" aria-label="Tirar tarefa">${icon('x')}</button>
       </div>`;
     const done = openDialog({
       title: engine === 'ai' ? 'Ata montada pela IA' : 'Ata montada por regras',
-      description: 'Revise. As tarefas com alguém da equipe viram tarefas de verdade (aparecem no Hoje da pessoa).',
+      description: 'Revise. As marcadas com "Criar tarefa" viram tarefas do Master e aparecem no Hoje do responsável.',
       wide: true,
       body: html`<label class="field"><span class="field__label">Resumo (uma frase por linha)</span><textarea class="input" name="summary" rows="5">${minutes.summary.join('\n')}</textarea></label>
+        <label class="field"><span class="field__label">Assuntos tratados ("# Assunto" e um ponto por linha)</span><textarea class="input" name="topics" rows="8">${topicsToText(minutes.topics ?? [])}</textarea></label>
         <label class="field"><span class="field__label">Decisões (uma por linha)</span><textarea class="input" name="decisions" rows="3">${minutes.decisions.join('\n')}</textarea></label>
         <label class="field"><span class="field__label">Pendências e dúvidas (uma por linha)</span><textarea class="input" name="open" rows="3">${(minutes.open ?? []).join('\n')}</textarea></label>
         <div class="field"><span class="field__label">Quem faz o quê</span>
@@ -386,10 +516,15 @@ export function mountMeeting(slot, opts) {
           const member = opts.members.find((m) => m.userId === who) ?? null;
           /** @type {import('../../core/minutes.js').MinutesTask & { taskId?: string }} */
           const task = { title, who: member ? member.name : who.startsWith('ext:') ? who.slice(4) : null, due };
-          if (member && opts.canTasks) task.taskId = await opts.createTask({ title, assigneeId: member.userId, dueDate: due, productId });
+          if (opts.canTasks && form.get(`t-make-${i}`)) {
+            if (!member && task.who) task.title = `${title} (${task.who})`.slice(0, 200);
+            const key = String(i);
+            if (!created.has(key)) created.set(key, await opts.createTask({ title: task.title, assigneeId: member?.userId ?? null, dueDate: due, productId }));
+            task.taskId = created.get(key);
+          }
           tasks.push(task);
         }
-        const blocks = minutesToBlocks({ summary: lines('summary'), decisions: lines('decisions'), tasks, open: lines('open') }, { participants: meeting.participants, engine });
+        const blocks = minutesToBlocks({ summary: lines('summary'), decisions: lines('decisions'), tasks, open: lines('open'), topics: textToTopics(String(form.get('topics') ?? '')) }, { participants: meeting.participants, engine });
         opts.applyMinutes(blocks, /** @type {'append' | 'replace'} */ (String(form.get('mode') ?? 'append')));
       },
     });
@@ -420,6 +555,13 @@ export function mountMeeting(slot, opts) {
     if (action === 'paste') pasteOrEdit('paste');
     if (action === 'edit') pasteOrEdit('edit');
     if (action === 'build') build();
+    if (action === 'again') pump();
+    if (action === 'share') share();
+    if (action === 'ask' && aiOn()) openAsk({ title: opts.title(), date: formatDate(meeting.date), segments: namedTranscript() });
+    const saved = audios.find((a) => a.id === /** @type {HTMLElement} */ (btn).dataset.id);
+    if (action === 'recover' && saved) recover(saved);
+    if (action === 'audio-get' && saved) downloadAudio(saved);
+    if (action === 'audio-del' && saved) removeAudio(saved);
     if (action === 'all') {
       showAll = true;
       draw();
@@ -449,10 +591,16 @@ export function mountMeeting(slot, opts) {
   }, { signal: ac.signal });
 
   draw();
+  audioStore.list(opts.pageId).then((list) => {
+    if (gone || !list.length) return;
+    audios = [...list.filter((a) => !audios.some((x) => x.id === a.id)), ...audios];
+    draw();
+  }).catch(() => {}); // navegador sem armazenamento: só não há o que retomar
   return {
     /** Gravando ou transcrevendo? (a página avisa antes de sair) */
     busy: () => Boolean(rec) || busy || queue.length > 0,
     destroy() {
+      gone = true;
       ac.abort();
       if (timer) clearInterval(timer);
       rec?.stop();

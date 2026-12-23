@@ -3,7 +3,7 @@
 
 import { formatMoney, formatDate } from '../shared/utils/format.js';
 import { billingStatus, monthKey, dueDate, adjustmentDue } from './billing.js';
-import { ASSET_KINDS } from './infra.js';
+import { ASSET_KINDS, monthlyCost } from './infra.js';
 import { serviceCosts, mrr } from './costs.js';
 import { todayList } from './today.js';
 import { labelOf } from './validate.js';
@@ -69,8 +69,57 @@ export function todayBoard({ products, subs, payments, customers, contacts, moni
   const costs = serviceCosts({ assets, links, projects: products });
   const expected = billings.filter((b) => b.state !== 'none').reduce((s, b) => s + (b.sub.monthlyAmount ?? 0), 0);
   const mine = new Set(subs.map((s) => s.id));
-  const received = (payments ?? []).filter((p) => p.month === month && mine.has(p.subscriptionId)).reduce((s, p) => s + p.amount, 0);
-  return { items, adjustments, contactOf, billings, products, subs, tasks, assets, monitors, billing, month, monthly: mrr(subs), expected, received, cost: can('infra.view') ? costs.total : null, seesBilling: Boolean(payments) };
+  const receipts = (payments ?? []).filter((p) => p.month === month && mine.has(p.subscriptionId));
+  const received = receipts.reduce((s, p) => s + p.amount, 0);
+  return { items, receipts, adjustments, contactOf, billings, products, subs, tasks, assets, monitors, billing, month, monthly: mrr(subs), expected, received, cost: can('infra.view') ? costs.total : null, seesBilling: Boolean(payments) };
+}
+
+/**
+ * O que entrou na conta de cada número do Hoje (o clique no cartão). null = a pessoa não vê esse número.
+ * @typedef {{ title: string, sub: string, amount: number, href: string | null }} MoneyRow
+ * @param {ReturnType<typeof todayBoard>} board @param {'monthly' | 'received' | 'cost' | 'profit'} kind
+ * @returns {{ title: string, hint: string, total: number, groups: { label: string, total: number, rows: MoneyRow[] }[] } | null}
+ */
+export function moneyDetail(board, kind) {
+  const group = (/** @type {string} */ label, /** @type {MoneyRow[]} */ rows, total = rows.reduce((t, r) => t + r.amount, 0)) =>
+    ({ label, total, rows: rows.sort((a, b) => b.amount - a.amount) });
+  const subRow = (/** @type {any} */ s, /** @type {number} */ amount, /** @type {string} */ note) =>
+    ({ title: s.customerName, sub: [s.productName, note].filter(Boolean).join(' · '), amount, href: s.productId ? `#/projects/${s.productId}` : null });
+  const projectName = new Map(board.products.map((p) => [p.id, p.name]));
+  const fees = () => group('Mensalidades', board.subs.filter((s) => s.status === 'active' && s.monthlyAmount)
+    .map((s) => subRow(s, s.monthlyAmount, s.billingDay ? `vence dia ${s.billingDay}` : 'sem dia de vencimento')), board.monthly);
+  const services = () => [true, false].map((shared) => group(shared ? 'Serviços compartilhados' : 'Serviços exclusivos',
+    board.assets.filter((a) => Boolean(a.shared) === shared && monthlyCost(a) > 0).map((a) => ({
+      title: a.name,
+      sub: [labelOf(ASSET_KINDS, a.kind), projectName.get(a.productId), a.costPeriod === 'yearly' ? `${formatMoney(a.cost)} por ano` : ''].filter(Boolean).join(' · '),
+      amount: monthlyCost(a),
+      href: '#/infrastructure',
+    })))).filter((g) => g.rows.length);
+
+  if (kind === 'monthly') return { title: 'Mensalidades', hint: 'Clientes com mensalidade ativa. Implantação e lançamento avulso não entram.', total: board.monthly, groups: [fees()] };
+  if (kind === 'received') {
+    if (!board.seesBilling) return null;
+    const subOf = new Map(board.subs.map((s) => [s.id, s]));
+    const paid = new Set(board.receipts.map((p) => p.subscriptionId));
+    const waiting = board.billings.filter((b) => b.state !== 'none' && !paid.has(b.subId));
+    return {
+      title: 'Recebido no mês',
+      hint: `Mensalidades deste mês marcadas como pagas. Previsto: ${formatMoney(board.expected)}.`,
+      total: board.received,
+      groups: [
+        group('Já recebido', board.receipts.map((p) => subRow(subOf.get(p.subscriptionId), p.amount, p.paidOn ? `pago em ${formatDate(p.paidOn)}` : '')), board.received),
+        group('Falta receber (fora do total)', waiting.map((b) => subRow(b.sub, b.sub.monthlyAmount ?? 0, `${b.state === 'late' ? 'venceu' : 'vence'} em ${formatDate(b.due)}`))),
+      ].filter((g) => g.rows.length),
+    };
+  }
+  if (board.cost === null) return null;
+  if (kind === 'cost') return { title: 'Custo dos serviços', hint: 'Serviços ativos com custo. O que é pago por ano entra dividido por 12; pagamento único não entra.', total: board.cost, groups: services() };
+  return {
+    title: 'Lucro estimado',
+    hint: `${formatMoney(board.monthly)} de mensalidades menos ${formatMoney(board.cost)} de serviços. Impostos e outras despesas não entram.`,
+    total: board.monthly - board.cost,
+    groups: [fees(), ...services()],
+  };
 }
 
 /** Os 12 meses até o atual: "2025-12" … "2026-11". @param {string} todayKey */

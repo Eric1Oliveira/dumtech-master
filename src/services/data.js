@@ -265,7 +265,7 @@ import { cached } from './cache.js';
  * @property {string} updatedAt
  */
 /**
- * Reunião: data, duração, quem participou e a transcrição (texto; o áudio nunca vai ao servidor).
+ * Reunião: data, duração, quem participou e a transcrição (texto; o áudio nunca é guardado no servidor: fica no navegador, em audio-store.js).
  * @typedef {{ date: string, durationS: number, participants: string[], transcript: import('../core/minutes.js').Segment[] }} Meeting
  */
 /** @typedef {PageMeta & { content: import('../core/blocks.js').Block[], meeting: Meeting | null }} Page */
@@ -423,6 +423,13 @@ import { cached } from './cache.js';
  *   act: (orgId: string, kind: string, op: string, args: Record<string, unknown>) => Promise<any>,
  *   refOf: (orgId: string, customerId: string) => Promise<{ source: string, externalId: string }[]>,
  * }} apps          Produtos DumTech (Edge Function apps; erro com code 'expired' | 'not_connected' | 'retry')
+ * @property {{
+ *   status: (orgId: string) => Promise<{ status: 'connected' | 'expired', nickname: string, connectedAt: string, connectedBy: string | null } | null>,
+ *   disconnect: (orgId: string) => Promise<void>,
+ *   start: (orgId: string, site: string) => Promise<{ url: string }>,
+ *   finish: (orgId: string, back: { code: string, state: string }) => Promise<{ connected: boolean, nickname: string }>,
+ *   snapshot: (orgId: string) => Promise<any>,
+ * }} ml            Mercado Livre, só consulta (Edge Function mercadolivre; mesmos códigos de erro)
  * @property {OrgTable<Doc, DocumentInput>} documents   legado (virou páginas do Caderno)
  * @property {{
  *   list: (orgId: string) => Promise<PageMeta[]>,

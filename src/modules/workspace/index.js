@@ -122,7 +122,7 @@ export async function render(ctx) {
       canDo('projects.view') ? data.tasks.list(org.id).catch(() => []) : Promise.resolve([]),
       data.members.list(org.id).then((list) => list.map((m) => ({ userId: m.userId, name: m.name || m.email, email: m.email }))).catch(() => []),
       canDo('products.view') ? data.products.list(org.id).catch(() => []) : Promise.resolve([]),
-      canDo('customers.view') ? data.customers.list(org.id).then((l) => l.map((c) => ({ id: c.id, name: c.name }))).catch(() => []) : Promise.resolve([]),
+      canDo('customers.view') ? data.customers.list(org.id).then((l) => l.map((c) => ({ id: c.id, name: c.name, phone: c.phone ?? '' }))).catch(() => []) : Promise.resolve([]),
       data.prefs.get(org.id, FAV_KEY).then((v) => (Array.isArray(v) ? v : [])).catch(() => []),
     ]);
   } catch (error) {
@@ -1104,6 +1104,14 @@ export async function render(ctx) {
           schedule();
         },
         hasContent: () => editor.getBlocks().some((b) => !TEXT_TYPES.has(b.type) || runsText(b.text).trim()),
+        blocks: () => editor.getBlocks(),
+        taskNote: (block) => {
+          const t = block.taskId ? taskMap.get(block.taskId) : null;
+          const parts = t ? [memberName(t.assigneeId), t.dueDate ? `até ${t.dueDate.slice(8, 10)}/${t.dueDate.slice(5, 7)}` : ''].filter(Boolean) : [];
+          return parts.length ? ` — ${parts.join(', ')}` : '';
+        },
+        contacts: customers.filter((c) => c.phone),
+        customerId: p.customerId,
         applyMinutes: (blocks, mode) => {
           if (mode === 'replace') editor.setBlocks(blocks);
           else editor.append(blocks);

@@ -288,7 +288,7 @@
 .mt-empty { margin-top: var(--s-2); font-size: var(--fs-sm); color: var(--text-3); }
 .mt-textarea { min-height: 280px; font-family: var(--font-mono); font-size: var(--fs-xs); }
 .mr-tasks { display: grid; gap: 6px; }
-.mr-task { display: grid; grid-template-columns: minmax(0, 1fr) 170px 150px auto; gap: 6px; align-items: center; }
+.mr-task { display: grid; grid-template-columns: minmax(0, 1fr) 160px 150px auto auto; gap: 6px; align-items: center; }
 .mr-add { justify-self: start; margin-top: 4px; }
 
 /* Telas menores ----------------------------------------------------------------------------- */
@@ -310,5 +310,5 @@
   .ed-b[data-indent="3"] { margin-left: 48px; }
   .ed-b[data-indent="4"] { margin-left: 64px; }
   .mr-task { grid-template-columns: minmax(0, 1fr) auto; }
-  .mr-task select, .mr-task input[type="date"] { grid-column: 1; }
+  .mr-task select, .mr-task input[type="date"], .mr-task .check { grid-column: 1; }
 }

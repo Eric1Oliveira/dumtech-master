@@ -5,6 +5,7 @@
 //   #/apps/hub/vendas          vendas e pedidos da loja
 //   #/apps/hub/precos          preço vitalício, mensalidade e planos
 //   #/apps/hub/conexao         a conta conectada
+// O Mercado Livre (#/apps/mercadolivre), só consulta, mora em mercadolivre.js.
 // Ver: apps.view. Mexer e conectar: apps.manage (só o proprietário). Quem confere de verdade é o Hub (2 fatores)
 // e a função `apps`. Dinheiro do Hub fica só aqui: nunca entra no Dinheiro nem no FinanceSolux.
 
@@ -25,6 +26,7 @@ import { drawOverview } from './overview.js';
 import { drawClients, drawClient } from './clients.js';
 import { drawSales } from './sales.js';
 import { drawPrices } from './prices.js';
+import { renderMercadoLivre } from './mercadolivre.js';
 
 const TABS = [
   { id: '', label: 'Visão geral' },
@@ -63,6 +65,7 @@ export async function render({ root, route, signal }) {
   const { org } = getState();
   const parts = route.path.split('/').filter(Boolean);
   if (!parts[1]) return renderList({ root, signal });
+  if (parts[1] === 'mercadolivre') return renderMercadoLivre({ root, route, signal });
   if (parts[1] !== 'hub') {
     setHtml(root, emptyState({ title: 'Produto não encontrado', text: 'Ele não está na lista de produtos da DumTech.', action: { label: 'Ver os produtos', href: '#/apps' } }));
     return;
@@ -125,6 +128,7 @@ export async function render({ root, route, signal }) {
   let drawCtl = new AbortController();
   signal.addEventListener('abort', () => drawCtl.abort());
   let openSale = route.params.get('nova') === '1';
+  const saleFor = route.params.get('cliente');
 
   /** @type {HubView} */
   const view = {
@@ -153,7 +157,7 @@ export async function render({ root, route, signal }) {
     drawSub();
     if (clientId) await drawClient(view, clientId);
     else if (tab === 'clientes') drawClients(view);
-    else if (tab === 'vendas') drawSales(view, { openSale });
+    else if (tab === 'vendas') drawSales(view, { openSale, saleFor });
     else if (tab === 'precos') drawPrices(view);
     else drawOverview(view);
     openSale = false;
@@ -225,7 +229,21 @@ async function renderList({ root, signal }) {
       <h1 class="page-title">Produtos</h1>
       <p class="page-sub">Os produtos da DumTech: quem usa, quanto entra e o que precisa de você em cada um</p>
     </div></header>
-    <div class="product-list" data-list><div class="skeleton"></div></div>`);
+    <div class="product-list" data-list><div class="skeleton"></div></div>
+    <h2 class="panel__title product-channels">Canais de venda</h2>
+    <div class="product-list"><a class="product-card" href="#/apps/mercadolivre">
+      <span class="product-card__mark" aria-hidden="true">ML</span>
+      <span class="product-card__body">
+        <span class="product-card__head"><span class="product-card__name">Mercado Livre</span><span data-ml-state></span></span>
+        <span class="product-card__tagline">Vendas, valores a receber, anúncios e perguntas pendentes.</span>
+      </span>
+      <span class="product-card__go" aria-hidden="true">${icon('chevronRight')}</span>
+    </a></div>`);
+  data.ml.status(org.id).then((l) => {
+    if (signal.aborted) return;
+    const [tone, text] = !l ? ['muted', 'Não conectado'] : l.status === 'expired' ? ['danger', 'Desconectado'] : ['ok', 'Conectado'];
+    setHtml(/** @type {HTMLElement} */ ($('[data-ml-state]', root)), html`<span class="status-pill status-pill--${tone}">${text}</span>`);
+  }).catch(() => {}); // sem a situação, o cartão continua abrindo a tela, que mostra o erro
   const list = /** @type {HTMLElement} */ ($('[data-list]', root));
   let links;
   try {

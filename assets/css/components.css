@@ -1558,3 +1558,22 @@ body:has(.assistant) .toasts { right: calc(min(420px, 100vw - 32px) + 32px); }
   .product-card__mark { width: 46px; height: 46px; font-size: 22px; border-radius: 13px; }
   .product-card__go { display: none; }
 }
+
+/* Cartão de número que abre a conta (Hoje; no celular: mobile.css) ------------------------- */
+.stat-open { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: none; cursor: pointer; }
+.stat-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.stat-strip > div:has(> .stat-open) { transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
+@media (hover: hover) { .stat-strip > div:has(> .stat-open:hover) { border-color: var(--accent-line); box-shadow: var(--shadow-raise); } }
+.money-detail { display: grid; gap: var(--s-5); }
+.money-detail__total, .money-detail__head, .money-detail__rows li { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-4); }
+.money-detail__total strong { font-size: var(--fs-xl); }
+.money-detail__head { padding-bottom: var(--s-2); border-bottom: 1px solid var(--line); font-size: var(--fs-sm); font-weight: 600; }
+.money-detail__head h3 { font-size: inherit; font-weight: inherit; }
+.money-detail__rows { margin: 0; padding: 0; list-style: none; font-size: var(--fs-sm); }
+.money-detail__rows li { padding: var(--s-2) 0; border-bottom: 1px solid var(--line); }
+.money-detail__rows li:last-child { border-bottom: 0; }
+.money-detail__rows li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.money-detail__rows li > span:last-child { white-space: nowrap; }
+.money-detail__rows small { display: block; color: var(--text-3); font-size: var(--fs-xs); }
+.product-channels { margin-top: var(--gap-block); }
+.product-channels + .product-list { margin-top: var(--s-3); }

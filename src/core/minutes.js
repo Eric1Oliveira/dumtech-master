@@ -1,11 +1,12 @@
 // Reuniões: transcrição (trechos com tempo e quem falou), ata por regras e o que a IA (Groq, pela função
 // "ai" do Supabase) recebe e devolve. Tudo puro — testado em tests/core.test.js.
 
-import { makeBlock, plainRuns } from './blocks.js';
+import { makeBlock, plainRuns, runsText, TEXT_TYPES } from './blocks.js';
 
 /** @typedef {{ s: number | null, e?: number | null, who: string | null, text: string }} Segment */
 /** @typedef {{ title: string, who: string | null, due: string | null }} MinutesTask */
-/** @typedef {{ summary: string[], decisions: string[], tasks: MinutesTask[], open?: string[] }} Minutes   open = pendências e dúvidas em aberto */
+/** @typedef {{ title: string, points: string[] }} Topic   um assunto da reunião e o que foi dito sobre ele */
+/** @typedef {{ summary: string[], decisions: string[], tasks: MinutesTask[], open?: string[], topics?: Topic[] }} Minutes   open = pendências e dúvidas em aberto */
 /** @typedef {{ userId: string, name: string, email?: string }} Member */
 
 /** Tira acentos e caixa. @param {string} text */
@@ -122,6 +123,24 @@ export function chunkTranscript(segments, maxChars = 6000) {
   }
   if (current) chunks.push(current);
   return chunks;
+}
+
+/**
+ * O que mandar para a IA responder uma pergunta: a transcrição inteira se couber; senão, os pedaços que mais
+ * falam do assunto, na ordem da reunião. @param {Segment[]} segments @param {string} question @param {number} [maxChars]
+ */
+export function relevantTranscript(segments, question, maxChars = 40000) {
+  const size = 4000;
+  const chunks = chunkTranscript(segments, size);
+  if (chunks.length * size <= maxChars) return chunks.join('\n');
+  const words = [...new Set(fold(question).split(/[^a-z0-9]+/).filter((x) => x.length > 3))];
+  return chunks
+    .map((text, i) => ({ text, i, score: words.reduce((n, x) => n + fold(text).split(x).length - 1, 0) }))
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .slice(0, Math.floor(maxChars / size))
+    .sort((a, b) => a.i - b.i)
+    .map((c) => c.text)
+    .join('\n[…]\n');
 }
 
 const WEEKDAYS = ['domingo', 'segunda', 'terca', 'quarta', 'quinta', 'sexta', 'sabado'];
@@ -309,11 +328,18 @@ function dedupeTasks(list) {
 /** Junta as partes (um pedaço da transcrição por vez) sem repetir. @param {Minutes[]} parts @returns {Minutes} */
 export function mergeMinutes(parts) {
   const open = dedupe(parts.flatMap((p) => p.open ?? []));
+  /** @type {Map<string, Topic>} */
+  const topics = new Map();
+  for (const t of parts.flatMap((p) => p.topics ?? [])) {
+    const same = topics.get(fold(t.title));
+    topics.set(fold(t.title), { title: same?.title ?? t.title, points: dedupe([...(same?.points ?? []), ...t.points]) });
+  }
   return {
     summary: dedupe(parts.flatMap((p) => p.summary)),
     decisions: dedupe(parts.flatMap((p) => p.decisions)),
     tasks: dedupeTasks(parts.flatMap((p) => p.tasks)),
     ...(open.length ? { open } : {}),
+    ...(topics.size ? { topics: [...topics.values()] } : {}),
   };
 }
 
@@ -322,6 +348,10 @@ export const MINUTES_SCHEMA = {
   type: 'object',
   properties: {
     resumo: { type: 'array', items: { type: 'string' } },
+    assuntos: {
+      type: 'array',
+      items: { type: 'object', properties: { titulo: { type: 'string' }, pontos: { type: 'array', items: { type: 'string' } } }, required: ['titulo', 'pontos'] },
+    },
     decisoes: { type: 'array', items: { type: 'string' } },
     tarefas: {
       type: 'array',
@@ -333,7 +363,7 @@ export const MINUTES_SCHEMA = {
     },
     pendencias: { type: 'array', items: { type: 'string' } },
   },
-  required: ['resumo', 'decisoes', 'tarefas', 'pendencias'],
+  required: ['resumo', 'assuntos', 'decisoes', 'tarefas', 'pendencias'],
 };
 
 export const MINUTES_SYSTEM = [
@@ -341,6 +371,7 @@ export const MINUTES_SYSTEM = [
   'A transcrição vem de reconhecimento de voz e pode ter palavras e nomes errados: corrija pelo contexto, usando os nomes da equipe e dos participantes informados.',
   'Responda SOMENTE um JSON com estas chaves:',
   '- "resumo": de 3 a 6 frases objetivas sobre o que foi tratado, com os fatos concretos (cliente, projeto, números, valores, datas). Nada de frases vagas como "foi discutido o projeto".',
+  '- "assuntos": cada assunto tratado, na ordem, como {"titulo", "pontos"}. "titulo" tem poucas palavras; "pontos" traz de 2 a 6 frases com o que foi dito: motivos, opções, números, objeções e quem defendeu o quê ([] se a conversa foi curta).',
   '- "decisoes": o que ficou decidido ou combinado, uma frase cada ([] se nada foi decidido).',
   '- "tarefas": cada compromisso concreto, como {"acao", "responsavel", "prazo"}. "acao" começa com verbo no infinitivo e diz O QUE fazer, com o objeto (ex.: "Enviar a proposta revisada para a Padaria Sol"), nunca o nome da pessoa. "responsavel" é QUEM faz (nome como foi dito, ou "" se ninguém assumiu). "prazo" é QUANDO, como foi dito ("sexta", "dia 28", "amanhã", "semana que vem") ou "".',
   '- "pendencias": perguntas que ficaram sem resposta, riscos e assuntos que ficaram para depois ([] se nada).',
@@ -359,10 +390,11 @@ export const minutesPrompt = (chunk, { title, date, team, participants = [], par
 /** Reunião longa: junta as partes numa ata só (sem repetir, tarefas iguais juntas). @param {Minutes} merged */
 export const finalizePrompt = (merged) =>
   'Estas são as notas das várias partes da MESMA reunião, em JSON. Junte tudo numa ata só, no mesmo formato JSON: ' +
-  'resumo de 4 a 7 frases sem repetir, decisões sem repetir, tarefas sem duplicar (junte as iguais e mantenha responsável e prazo) ' +
+  'resumo de 4 a 7 frases sem repetir, assuntos iguais juntos e com os detalhes mantidos, decisões sem repetir, tarefas sem duplicar (junte as iguais e mantenha responsável e prazo) ' +
   'e as pendências que continuam em aberto. Não invente nada.\n\n' +
   JSON.stringify({
     resumo: merged.summary,
+    assuntos: (merged.topics ?? []).map((t) => ({ titulo: t.title, pontos: t.points })),
     decisoes: merged.decisions,
     tarefas: merged.tasks.map((t) => ({ acao: t.title, responsavel: t.who ?? '', prazo: t.due ?? '' })),
     pendencias: merged.open ?? [],
@@ -392,7 +424,51 @@ export function parseLlmMinutes(text, { members, todayKey }) {
     // Modelo pequeno às vezes põe o nome no lugar da ação: isso não é tarefa.
     .filter((/** @type {MinutesTask} */ t) => t.title.length > 3 && t.title.trim().includes(' ') && !people.has(fold(t.title)) && fold(t.title) !== fold(t.who ?? ''));
   const open = list(data.pendencias);
-  return { summary: list(data.resumo), decisions: list(data.decisoes), tasks: dedupeTasks(tasks), ...(open.length ? { open } : {}) };
+  /** @type {Topic[]} */
+  const topics = (Array.isArray(data.assuntos) ? data.assuntos : [])
+    .map((/** @type {any} */ t) => ({ title: String(t?.titulo ?? '').trim().slice(0, 120), points: list(t?.pontos) }))
+    .filter((/** @type {Topic} */ t) => t.title && t.points.length)
+    .slice(0, 20);
+  return { summary: list(data.resumo), decisions: list(data.decisoes), tasks: dedupeTasks(tasks), ...(open.length ? { open } : {}), ...(topics.length ? { topics } : {}) };
+}
+
+/** Assuntos ↔ texto da revisão: "# Assunto" e um ponto por linha. @param {Topic[]} topics */
+export const topicsToText = (topics) => topics.map((t) => [`# ${t.title}`, ...t.points].join('\n')).join('\n\n');
+/** @param {string} text @returns {Topic[]} */
+export function textToTopics(text) {
+  /** @type {Topic[]} */
+  const out = [];
+  for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean)) {
+    if (/^#+\s*\S/.test(line)) out.push({ title: line.replace(/^#+\s*/, ''), points: [] });
+    else if (out.length) out[out.length - 1].points.push(line);
+    else out.push({ title: 'Geral', points: [line] });
+  }
+  return out;
+}
+
+const NOTICE = /^Ata montada (pela IA|por regras) a partir/;
+/** O que sai da página ao enviar a ata: os textos, sem o aviso interno de "revise antes". @param {import('./blocks.js').Block[]} blocks */
+export const shareableBlocks = (blocks) => blocks.filter((b) => {
+  const text = TEXT_TYPES.has(b.type) ? runsText(b.text).trim() : '';
+  return Boolean(text) && !(b.type === 'callout' && NOTICE.test(text));
+});
+
+/**
+ * Ata em texto do WhatsApp (*negrito*, listas e tarefas).
+ * @param {import('./blocks.js').Block[]} blocks
+ * @param {{ title: string, date: string, taskNote: (b: import('./blocks.js').Block) => string }} ctx taskNote = " — Bia, até 28/11"
+ */
+export function minutesMessage(blocks, { title, date, taskNote }) {
+  const lines = [`*Ata: ${title}*`, date, ''];
+  for (const b of shareableBlocks(blocks)) {
+    const text = runsText(b.text).trim();
+    if (b.type === 'h1' || b.type === 'h2') lines.push('', `*${text}*`);
+    else if (b.type === 'h3') lines.push('', `_${text}_`);
+    else if (b.type === 'ul' || b.type === 'ol' || b.type === 'toggle') lines.push(`• ${text}`);
+    else if (b.type === 'todo') lines.push(`${b.checked ? '✅' : '▫️'} ${text}${taskNote(b)}`);
+    else lines.push(text);
+  }
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /**
@@ -409,6 +485,13 @@ export function minutesToBlocks(minutes, { participants, engine }) {
   if (participants.length) blocks.push(makeBlock('p', [{ t: 'Participantes: ', b: 1 }, { t: participants.join(', ') }]));
   blocks.push(makeBlock('h2', plainRuns('Resumo')));
   for (const s of minutes.summary.length ? minutes.summary : ['(nada destacado)']) blocks.push(makeBlock('ul', plainRuns(s)));
+  if (minutes.topics?.length) {
+    blocks.push(makeBlock('h2', plainRuns('Assuntos tratados')));
+    for (const t of minutes.topics) {
+      blocks.push(makeBlock('h3', plainRuns(t.title)));
+      for (const p of t.points) blocks.push(makeBlock('ul', plainRuns(p)));
+    }
+  }
   blocks.push(makeBlock('h2', plainRuns('Decisões')));
   for (const d of minutes.decisions.length ? minutes.decisions : ['Nenhuma decisão registrada']) blocks.push(makeBlock('ul', plainRuns(d)));
   blocks.push(makeBlock('h2', plainRuns('Quem faz o quê')));

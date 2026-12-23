@@ -16,8 +16,8 @@ const money = (/** @type {FormDataEntryValue | null} */ v) => {
   return s ? Number(s.replace(/\./g, '').replace(',', '.')) : null;
 };
 
-/** @param {import('./index.js').HubView} v @param {{ openSale?: boolean }} [o] */
-export function drawSales(v, { openSale = false } = {}) {
+/** @param {import('./index.js').HubView} v @param {{ openSale?: boolean, saleFor?: string | null }} [o] saleFor = quem já é cliente do Hub */
+export function drawSales(v, { openSale = false, saleFor = null } = {}) {
   const s = v.model.vendas;
   const pending = v.snap.pedidosLoja ?? [];
   const top = Math.max(1, ...s.months.map((/** @type {any} */ m) => m.total));
@@ -43,8 +43,7 @@ export function drawSales(v, { openSale = false } = {}) {
             <ul class="todo-list">${pending.map((/** @type {any} */ p) => html`<li class="todo todo--warn">
               <span class="todo__icon" aria-hidden="true">${icon('package')}</span>
               <div class="todo__body"><span class="todo__title">${p.nome} · ${dinheiro(p.total)}</span><small>${p.kit || 'kit'} · pediu ${quando(p.criado_em)}${p.email ? ` · ${p.email}` : ''}</small></div>
-              <div class="todo__actions">${v.manage ? html`<button type="button" class="btn btn--primary btn--sm" data-action="hub-act" data-op="order.approve" data-args="${JSON.stringify({ pedido: p.pedido_id, computadores: 1 })}"
-                data-done="Chave liberada para ${p.nome}." data-confirm="Liberar a chave de ${p.nome}? Confirme que o pagamento de ${dinheiro(p.total)} entrou.">Liberar chave</button>` : ''}</div>
+              <div class="todo__actions">${v.manage ? html`<button type="button" class="btn btn--primary btn--sm" data-action="approve" data-id="${p.pedido_id}">Liberar chave</button>` : ''}</div>
             </li>`)}</ul>
           </section>`
         : ''}
@@ -73,15 +72,15 @@ export function drawSales(v, { openSale = false } = {}) {
   const modules = (v.snap.produtos ?? []).filter((/** @type {any} */ p) => p.ativo);
   const plans = activePlans(v.model);
   // Como a venda do painel (Novo cliente): mensal e teste são por plano; só a vitalícia escolhe os módulos.
-  const newSale = () => {
+  const newSale = (/** @type {any} */ who = null) => {
     openDialog({
       title: 'Registrar venda',
       description: 'A mesma venda direta do Painel DumTech: cria o cliente (ou usa o que já existe pelo e-mail) e a licença. A chave sai na ficha.',
       wide: true,
       body: html`<div class="form-grid hub-form" data-sale>
-        <label class="field"><span class="field__label">Nome do cliente</span><input class="input" name="nome" required maxlength="120" autocomplete="off"></label>
-        <label class="field"><span class="field__label">E-mail</span><input class="input" type="email" name="email" maxlength="200" placeholder="opcional" autocomplete="off"></label>
-        <label class="field"><span class="field__label">WhatsApp</span><input class="input" type="tel" name="telefone" maxlength="30" placeholder="opcional" autocomplete="off"></label>
+        <label class="field"><span class="field__label">Nome do cliente</span><input class="input" name="nome" value="${who?.nome ?? ''}" required maxlength="120" autocomplete="off"></label>
+        <label class="field"><span class="field__label">E-mail</span><input class="input" type="email" name="email" value="${who?.email ?? ''}" maxlength="200" placeholder="opcional" autocomplete="off"></label>
+        <label class="field"><span class="field__label">WhatsApp</span><input class="input" type="tel" name="telefone" value="${who?.telefone ?? ''}" maxlength="30" placeholder="opcional" autocomplete="off"></label>
         <label class="field"><span class="field__label">Tipo</span><select class="input" name="tipo">
           <option value="mensal" ${plans.length ? '' : html`disabled`}>Assinatura mensal</option>
           <option value="vitalicia" ${plans.length ? '' : html`selected`}>Vitalícia (pagou uma vez)</option>
@@ -102,6 +101,7 @@ export function drawSales(v, { openSale = false } = {}) {
         if (tipo === 'vitalicia' && !modulos.length) throw new Error('Marque os módulos da licença vitalícia.');
         const nome = String(f.get('nome') ?? '').trim();
         await v.act('sale.manual', {
+          ...(who ? { cliente: who.cliente_id } : {}),
           nome, email: f.get('email'), telefone: f.get('telefone'), tipo, computadores: Number(f.get('computadores') || 1), referencia: f.get('referencia'),
           ...(tipo === 'vitalicia' ? { modulos } : { plano: f.get('plano') }),
           ...(tipo === 'teste' ? {} : { total: money(f.get('total')) }),
@@ -124,9 +124,22 @@ export function drawSales(v, { openSale = false } = {}) {
     plano.addEventListener('change', sync);
     sync();
   };
-  bindActions(v.root, { 'new-sale': () => { newSale(); } }, v.signal);
+  bindActions(v.root, {
+    'new-sale': () => { newSale(); },
+    approve: (el) => {
+      const p = pending.find((/** @type {any} */ x) => x.pedido_id === el.dataset.id);
+      if (!p) return;
+      openDialog({
+        title: `Liberar a chave de ${p.nome}`,
+        description: `Confirme que o pagamento de ${dinheiro(p.total)} entrou.`,
+        body: html`<label class="field"><span class="field__label">Computadores que podem usar</span><input class="input mono" type="number" name="computadores" min="1" max="50" value="1" required></label>`,
+        submitLabel: 'Liberar chave',
+        onSubmit: (f) => v.act('order.approve', { pedido: p.pedido_id, computadores: Number(f.get('computadores')) }, `Chave liberada para ${p.nome}.`),
+      });
+    },
+  }, v.signal);
   if (openSale && v.manage) {
     history.replaceState(null, '', '#/apps/hub/vendas');
-    newSale();
+    newSale(saleFor ? (v.snap.clientes ?? []).find((/** @type {any} */ c) => c.cliente_id === saleFor) : null);
   }
 }

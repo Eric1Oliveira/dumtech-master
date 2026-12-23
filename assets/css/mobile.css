@@ -574,3 +574,22 @@ button.m-item__action:disabled { opacity: 0.5; }
 /* Soft Glass: todo cartão com a mesma sombra longa e suave */
 .m-list, .m-note, .m-ledger, .m-fold, .m-bars, .m-prefs, .m-switch--card, .m-steps li, .m-product, .m-central__tile, .m-central__lines, .m-toggle-head { box-shadow: var(--shadow-card); }
 .m-item { box-shadow: inset 3px 0 0 var(--tone), var(--shadow-card); }
+
+/* Cartão de número que abre a conta (no computador: components.css) */
+.m-stats > div:has(> .stat-open) { position: relative; }
+.stat-open { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: none; }
+.stat-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.stat-open:active { background: var(--accent-soft); }
+.m-money { width: min(460px, calc(100vw - 32px)); max-height: 82dvh; overflow-y: auto; }
+.money-detail { display: grid; gap: var(--s-4); margin: var(--s-4) 0; }
+.money-detail p { margin: 0; color: inherit; }
+.money-detail__total, .money-detail__head, .money-detail__rows li { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3); }
+.money-detail__total strong { font-size: 21px; }
+.money-detail__head { padding-bottom: var(--s-2); border-bottom: 1px solid var(--line); font-size: var(--fs-sm); font-weight: 600; }
+.money-detail__head h3 { font-size: inherit; font-weight: inherit; }
+.money-detail__rows { margin: 0; padding: 0; list-style: none; font-size: var(--fs-sm); }
+.money-detail__rows li { padding: var(--s-2) 0; border-bottom: 1px solid var(--line); }
+.money-detail__rows li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.money-detail__rows li > span:last-child { white-space: nowrap; }
+.money-detail__rows small { display: block; color: var(--text-3); font-size: var(--fs-2xs); }
+.m-money .m-btn { width: 100%; }

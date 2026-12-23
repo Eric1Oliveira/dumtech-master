@@ -1,9 +1,9 @@
 // Gravação da reunião no navegador. Microfone ("você") e, se pedido, o som da chamada ("outros"):
 // pela entrada de som do computador (Mixagem estéreo/VB-Cable) ou pela aba do Meet/Zoom, cada um em PCM 16 kHz para o Whisper, em pedaços de ~30 s enquanto grava.
-// Em paralelo, um arquivo .webm (só para baixar, se quiser). Nada vai para o servidor.
+// Em paralelo, um arquivo .webm entregue aos poucos (onData), para guardar no navegador.
 
 const CHUNK_S = 30;
-const RATE = 16000;
+export const RATE = 16000;
 
 /** Pedaço silencioso? (evita o Whisper inventar frases) @param {Float32Array} audio */
 export function isSilent(audio) {
@@ -24,9 +24,9 @@ export async function findCallDevice() {
 }
 
 /**
- * @param {{ call: 'tab' | { deviceId: string } | null, onChunk: (chunk: { audio: Float32Array, offset: number, who: string | null }) => void, onLevel?: (level: number) => void, onCallEnded?: () => void }} options
+ * @param {{ call: 'tab' | { deviceId: string } | null, onChunk: (chunk: { audio: Float32Array, offset: number, who: string | null }) => void, onLevel?: (level: number) => void, onCallEnded?: () => void, onData?: (part: Blob) => void }} options
  */
-export async function startRecording({ call, onChunk, onLevel, onCallEnded }) {
+export async function startRecording({ call, onChunk, onLevel, onCallEnded, onData }) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Este navegador não grava áudio.');
   /** @type {MediaStream | null} */
   let display = null;
@@ -139,7 +139,11 @@ export async function startRecording({ call, onChunk, onLevel, onCallEnded }) {
   const blobs = [];
   const type = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
   const recorder = new MediaRecorder(mix.stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : undefined);
-  recorder.ondataavailable = (e) => e.data.size && blobs.push(e.data);
+  recorder.ondataavailable = (e) => {
+    if (!e.data.size) return;
+    blobs.push(e.data);
+    onData?.(e.data);
+  };
   recorder.start(10_000);
 
   let stopped = false;

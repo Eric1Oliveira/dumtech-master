@@ -9,7 +9,7 @@ import { roleName } from '../../core/permissions.js';
 import { billingMessage } from '../../core/billing.js';
 import { whatsappLink } from '../../core/customers.js';
 import { dayLabel, greeting } from '../../core/today.js';
-import { todayBoard, moneyBoard } from '../../core/boards.js';
+import { todayBoard, moneyBoard, moneyDetail } from '../../core/boards.js';
 import { areaChart, donutChart } from '../../shared/components/charts.js';
 import { summarizeGoals } from '../../core/goals.js';
 import { goalRows } from '../workspace/goal-rows.js';
@@ -131,10 +131,10 @@ export async function render({ root, signal }) {
     setHtml(
       /** @type {HTMLElement} */ ($('[data-numbers]', root)),
       html`<dl class="stat-strip">
-        <div><span class="stat-icon" aria-hidden="true">${icon('wallet')}</span><dt>Mensalidades</dt><dd class="mono">${formatMoney(s.monthly)}</dd><span class="stat-note">por mês, de quem está pagando</span></div>
-        <div><span class="stat-icon" aria-hidden="true">${icon('checkCircle')}</span><dt>Recebido no mês</dt><dd class="mono">${s.seesBilling ? formatMoney(s.received) : '—'}</dd>${s.seesBilling && s.expected > 0 ? html`<progress class="meter ${s.received >= s.expected ? 'is-full' : ''}" value="${Math.min(s.received, s.expected)}" max="${s.expected}" aria-label="Recebido do previsto no mês"></progress>` : ''}<span class="stat-note">${s.seesBilling ? `de ${formatMoney(s.expected)} previsto` : 'sem acesso às cobranças'}</span></div>
-        <div><span class="stat-icon" aria-hidden="true">${icon('server')}</span><dt>Custo dos serviços</dt><dd class="mono">${s.cost === null ? '—' : formatMoney(s.cost)}</dd><span class="stat-note">por mês, compartilhados + exclusivos</span></div>
-        <div><span class="stat-icon" aria-hidden="true">${icon('chart')}</span><dt>Lucro estimado</dt><dd class="mono ${s.cost !== null && s.monthly - s.cost < 0 ? 'is-overdue' : ''}">${s.cost === null ? '—' : formatMoney(s.monthly - s.cost)}</dd><span class="stat-note">mensalidades − serviços${s.cost !== null && s.monthly > 0 ? ` · margem ${Math.round(((s.monthly - s.cost) / s.monthly) * 100)}%` : ''}</span></div>
+        <div><span class="stat-icon" aria-hidden="true">${icon('wallet')}</span><dt>Mensalidades</dt><dd class="mono">${formatMoney(s.monthly)}</dd><span class="stat-note">por mês, de quem está pagando</span><button type="button" class="stat-open" data-action="money" data-kind="monthly" aria-label="Ver o que entra em Mensalidades"></button></div>
+        <div><span class="stat-icon" aria-hidden="true">${icon('checkCircle')}</span><dt>Recebido no mês</dt><dd class="mono">${s.seesBilling ? formatMoney(s.received) : '—'}</dd>${s.seesBilling && s.expected > 0 ? html`<progress class="meter ${s.received >= s.expected ? 'is-full' : ''}" value="${Math.min(s.received, s.expected)}" max="${s.expected}" aria-label="Recebido do previsto no mês"></progress>` : ''}<span class="stat-note">${s.seesBilling ? `de ${formatMoney(s.expected)} previsto` : 'sem acesso às cobranças'}</span>${s.seesBilling ? html`<button type="button" class="stat-open" data-action="money" data-kind="received" aria-label="Ver o que entra em Recebido no mês"></button>` : ''}</div>
+        <div><span class="stat-icon" aria-hidden="true">${icon('server')}</span><dt>Custo dos serviços</dt><dd class="mono">${s.cost === null ? '—' : formatMoney(s.cost)}</dd><span class="stat-note">por mês, compartilhados + exclusivos</span>${s.cost !== null ? html`<button type="button" class="stat-open" data-action="money" data-kind="cost" aria-label="Ver o que entra em Custo dos serviços"></button>` : ''}</div>
+        <div><span class="stat-icon" aria-hidden="true">${icon('chart')}</span><dt>Lucro estimado</dt><dd class="mono ${s.cost !== null && s.monthly - s.cost < 0 ? 'is-overdue' : ''}">${s.cost === null ? '—' : formatMoney(s.monthly - s.cost)}</dd><span class="stat-note">mensalidades − serviços${s.cost !== null && s.monthly > 0 ? ` · margem ${Math.round(((s.monthly - s.cost) / s.monthly) * 100)}%` : ''}</span>${s.cost !== null ? html`<button type="button" class="stat-open" data-action="money" data-kind="profit" aria-label="Ver o que entra em Lucro estimado"></button>` : ''}</div>
       </dl>`,
     );
 
@@ -267,6 +267,26 @@ export async function render({ root, signal }) {
   }
 
   bindActions(root, {
+    money: (el) => {
+      const detail = moneyDetail(state, /** @type {any} */ (el.dataset.kind));
+      if (!detail) return;
+      openDialog({
+        title: detail.title,
+        description: detail.hint,
+        submitLabel: null,
+        cancelLabel: 'Fechar',
+        body: html`<div class="money-detail">
+          <p class="money-detail__total"><span>Total</span><strong class="mono">${formatMoney(detail.total)}</strong></p>
+          ${detail.groups.some((g) => g.rows.length) ? '' : html`<p class="muted">Nada entrou nesta conta ainda.</p>`}
+          ${detail.groups.filter((g) => g.rows.length).map((g) => html`<section><header class="money-detail__head"><h3>${g.label}</h3><span class="mono">${formatMoney(g.total)}</span></header>
+            <ul class="money-detail__rows">${g.rows.map((r) => html`<li><span>${r.href ? html`<a href="${r.href}">${r.title}</a>` : r.title}<small>${r.sub}</small></span><span class="mono">${formatMoney(r.amount)}</span></li>`)}</ul></section>`)}
+        </div>`,
+      });
+      const dialog = /** @type {HTMLDialogElement} */ ([...document.querySelectorAll('dialog[open]')].at(-1));
+      dialog.addEventListener('click', (e) => {
+        if (/** @type {HTMLElement} */ (e.target).closest('a')) dialog.close();
+      });
+    },
     'ai-billing': async (el) => {
       const b = state.billings.find((/** @type {any} */ x) => x.subId === el.dataset.id);
       const item = state.items.find((/** @type {any} */ x) => x.kind === 'billing' && x.id === el.dataset.id);

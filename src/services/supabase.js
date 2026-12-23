@@ -917,6 +917,19 @@ export const supabaseBackend = {
     transcribe: (orgId, input) => invokeFunction('ai', { action: 'transcribe', org: orgId, ...input }),
     chat: (orgId, input) => invokeFunction('ai', { action: 'chat', org: orgId, ...input }),
   },
+  ml: {
+    async status(orgId) {
+      const sb = await getClient();
+      return unwrap(await sb.rpc('ml_status', { p_org: orgId }));
+    },
+    async disconnect(orgId) {
+      const sb = await getClient();
+      unwrap(await sb.rpc('ml_disconnect', { p_org: orgId }));
+    },
+    start: (orgId, site) => invokeFunction('mercadolivre', { action: 'start', org: orgId, site }),
+    finish: (orgId, { code, state }) => invokeFunction('mercadolivre', { action: 'finish', org: orgId, code, state }),
+    snapshot: (orgId) => invokeFunction('mercadolivre', { action: 'snapshot', org: orgId }),
+  },
   apps: {
     async list(orgId) {
       const sb = await getClient();
